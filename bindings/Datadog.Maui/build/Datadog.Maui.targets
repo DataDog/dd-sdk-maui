@@ -18,6 +18,7 @@
     <DatadogServiceName>your-service</DatadogServiceName>  (optional, defaults to assembly name)
     <DatadogKeepPortablePdbs>true</DatadogKeepPortablePdbs>  (optional, defaults to false — see below)
     <DatadogFailOnSymbolUploadError>false</DatadogFailOnSymbolUploadError>  (optional, defaults to false)
+    <DatadogUploadAndroidNativeSymbols>true</DatadogUploadAndroidNativeSymbols>  (optional, defaults to false — see below)
 
     Or pass them on the command line:
       export DATADOG_API_KEY=xxx
@@ -33,6 +34,9 @@
     iOS:     .dSYM bundle (covers native + AOT-compiled C# crashes)
     Android: ProGuard/R8 mapping.txt (covers obfuscated Java/Kotlin names), keyed by the
              build ID the app ships when possible (see Datadog.Maui.AndroidBuildId.targets)
+             With DatadogUploadAndroidNativeSymbols=true, also the compiled C# libraries
+             (libaot-*.dll.so) with names and lines, for native crashes in C# code; the app
+             keeps today's size (see Datadog.Maui.AndroidNativeSymbols.targets)
     Both:    Portable PDB (covers managed C# stack traces, first-party assemblies only)
 
   Note: the Portable PDB upload correlates by the build-time debug-id manifest
@@ -60,6 +64,9 @@
   <!-- Android build ID shipped in the app, to key the mapping upload by (RUM-20515). -->
   <Import Project="Datadog.Maui.AndroidBuildId.targets" />
 
+  <!-- Android native symbols of the compiled C# code, opt-in (RUM-20516). -->
+  <Import Project="Datadog.Maui.AndroidNativeSymbols.targets" />
+
   <!-- Defaults -->
   <PropertyGroup>
     <DatadogUploadSymbols Condition="'$(DatadogUploadSymbols)' == ''">false</DatadogUploadSymbols>
@@ -79,7 +86,7 @@
        Pre-check: Verify prerequisites, set _DdCanUpload flag
        ═══════════════════════════════════════════════════════════════════════ -->
   <Target Name="DatadogCheckCli"
-          BeforeTargets="DatadogUploadDsym;DatadogUploadMapping;DatadogUploadPortablePdb;DatadogSymbolReport"
+          BeforeTargets="DatadogUploadDsym;DatadogUploadMapping;DatadogUploadPortablePdb;DatadogUploadNdkSymbols;DatadogSymbolReport"
           Condition="'$(DatadogUploadSymbols)' == 'true'">
 
     <!-- Check if datadog-ci is available (must be installed globally). Running it, rather than
@@ -227,7 +234,7 @@
       <_DdMappingPath Condition="'$(_DdMappingPath)' == ''">$(OutputPath)mapping.txt</_DdMappingPath>
       <!-- Keyed by the build ID this build packaged into the app (see Datadog.Maui.AndroidBuildId.targets).
            Without one, the mapping is uploaded by service and version, as before. -->
-      <_DdMappingByBuildId Condition="'$(_DdAndroidBuildIdShipped)' == 'true'">true</_DdMappingByBuildId>
+      <_DdMappingByBuildId Condition="'$(_DdAndroidBuildIdShipped)' == 'true' AND '$(_DdAndroidMappingExpected)' == 'true'">true</_DdMappingByBuildId>
     </PropertyGroup>
 
     <Message Importance="high"
@@ -541,6 +548,17 @@
     <Message Importance="high"
              Text="  Android mapping: $(_DdMappingStatus)$(_DdMappingKey) — $(_DdMappingPath)"
              Condition="$(TargetFramework.Contains('-android'))" />
+    <PropertyGroup>
+      <_DdNativeSymbolsStatus Condition="'$(_DdNativeSymbolsUploadExitCode)' == ''">not run</_DdNativeSymbolsStatus>
+      <_DdNativeSymbolsStatus Condition="'$(_DdNativeSymbolsUploadExitCode)' == '' AND '$(_DdNativeSymbolsSkipReason)' != ''">skipped ($(_DdNativeSymbolsSkipReason))</_DdNativeSymbolsStatus>
+      <_DdNativeSymbolsStatus Condition="'$(_DdNativeSymbolsUploadExitCode)' == '0'">uploaded ($(_DdNativeSymbolsUploadedCount) of $(_DdNativeSymbolsStagedCount) libraries), keyed by build ID — $(_DdNdkUploadDirectory)</_DdNativeSymbolsStatus>
+      <_DdNativeSymbolsStatus Condition="'$(_DdNativeSymbolsUploadUnverified)' == 'true'">upload not verified (datadog-ci summary not recognized; build with -v:n to see its output)</_DdNativeSymbolsStatus>
+      <_DdNativeSymbolsStatus Condition="'$(_DdNativeSymbolsProblem)' != ''">FAILED ($(_DdNativeSymbolsProblem))</_DdNativeSymbolsStatus>
+      <_DdNativeSymbolsStatus Condition="'$(_DdNativeSymbolsUploadExitCode)' != '' AND '$(_DdNativeSymbolsUploadExitCode)' != '0'">FAILED (exit $(_DdNativeSymbolsUploadExitCode))</_DdNativeSymbolsStatus>
+    </PropertyGroup>
+    <Message Importance="high"
+             Text="  Android native symbols: $(_DdNativeSymbolsStatus)"
+             Condition="$(TargetFramework.Contains('-android')) AND '$(_DdNativeSymbolsRequested)' == 'true'" />
     <Message Importance="high"
              Text="  Portable PDB: $(_DdPpdbStatus) — $(_DdPpdbStagingDir) (manifest: $(_DdDebugIdManifestPath))"
              Condition="$(TargetFramework.Contains('-ios')) Or $(TargetFramework.Contains('-android'))" />
@@ -554,6 +572,7 @@
     <ItemGroup>
       <_DdUnverifiedUpload Include="iOS dSYM" Condition="'$(_DdDsymUploadUnverified)' == 'true'" />
       <_DdUnverifiedUpload Include="Android mapping" Condition="'$(_DdMappingUploadUnverified)' == 'true'" />
+      <_DdUnverifiedUpload Include="Android native symbols" Condition="'$(_DdNativeSymbolsUploadUnverified)' == 'true'" />
       <_DdUnverifiedUpload Include="Portable PDB" Condition="'$(_DdPpdbUploadUnverified)' == 'true'" />
     </ItemGroup>
     <Warning Condition="'@(_DdUnverifiedUpload)' != ''"

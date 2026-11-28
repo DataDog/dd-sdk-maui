@@ -3,17 +3,23 @@
   Imported by Datadog.Maui.targets.
 
   Ships a build ID in Android apps, as the asset `datadog.buildId`, so that their R8/ProGuard
-  mapping file can be uploaded keyed by it (RUM-20515). The Datadog Android SDK reads that asset
-  and sends the ID with every event; when an event has one, the backend finds the mapping file
-  by that ID only. So an ID is only shipped when the mapping upload with that same ID will run:
+  mapping file (RUM-20515) and, with DatadogUploadAndroidNativeSymbols, their compiled C#
+  libraries (RUM-20516, Datadog.Maui.AndroidNativeSymbols.targets) can be uploaded keyed by it.
+  The Datadog Android SDK reads that asset and sends the ID with every event; when an event has
+  one, the backend finds the mapping file by that ID only. So an ID is only shipped when the
+  mapping upload with that same ID will run:
 
     - symbol uploads are on (DatadogUploadSymbols=true), and this is a `dotnet publish` of an
       app that embeds its assemblies (a distributable build, not an IDE deploy);
     - the app uses the Mono runtime (with CoreCLR or NativeAOT, a plain build can't be told
       from a publish);
-    - R8 produces a mapping file (AndroidLinkTool=r8, AndroidCreateProguardMappingFile not false);
-    - an API key is set, and the installed datadog-ci has the `jvm-mapping-symbols` command
-      (checked by running it, not by its version, so local and pre-release builds work too).
+    - R8 produces a mapping file (AndroidLinkTool=r8, AndroidCreateProguardMappingFile not false),
+      or, without one, native symbols are to be uploaded;
+    - an API key is set, and the installed datadog-ci has the commands the uploads use:
+      `jvm-mapping-symbols` for a mapping file, `ndk-symbols` for native symbols (checked by
+      running them, not by datadog-ci's version, so local and pre-release builds work too).
+      Without `jvm-mapping-symbols` no ID ships when there's a mapping file; without
+      `ndk-symbols` the native symbols are skipped, with a warning.
 
   Otherwise no ID ships, and the mapping is uploaded as before, by service and version.
 
@@ -32,8 +38,14 @@
 
   <Target Name="_DdDecideAndroidBuildId"
           BeforeTargets="BeforeBuild"
-          DependsOnTargets="_DdAndroidBuildIdPaths"
+          DependsOnTargets="_DdAndroidBuildIdPaths;_DdNativeSymbolsMode"
           Condition="$(TargetFramework.Contains('-android')) AND '$(AndroidApplication)' == 'true' AND '$(DesignTimeBuild)' != 'true' AND '$(_ComputeFilesToPublishForRuntimeIdentifiers)' != 'true'">
+
+    <!-- What an ID would key: the mapping file R8 writes, and the compiled C# libraries. -->
+    <PropertyGroup>
+      <_DdAndroidMappingExpected Condition="'$(AndroidLinkTool)' == 'r8' AND '$(AndroidCreateProguardMappingFile)' != 'false'">true</_DdAndroidMappingExpected>
+      <_DdNativeSymbolsWanted Condition="'$(_DdNativeSymbolsMode)' != ''">true</_DdNativeSymbolsWanted>
+    </PropertyGroup>
 
     <!-- The first reason that applies, if any, keeps the build from shipping an ID.
          With CoreCLR or NativeAOT, the Android SDK marks plain builds as publishing too, so
@@ -43,30 +55,46 @@
       <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_IsPublishing)' != 'true'">not a dotnet publish</_DdBuildIdSkipReason>
       <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND ('$(UseMonoRuntime)' == 'false' OR '$(PublishAot)' == 'true')">the app doesn't use the Mono runtime</_DdBuildIdSkipReason>
       <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(EmbedAssembliesIntoApk)' != 'true'">the app doesn't embed its assemblies (not a distributable build)</_DdBuildIdSkipReason>
-      <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND ('$(AndroidLinkTool)' != 'r8' OR '$(AndroidCreateProguardMappingFile)' == 'false')">R8 doesn't produce a mapping file</_DdBuildIdSkipReason>
+      <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdAndroidMappingExpected)' != 'true' AND '$(_DdNativeSymbolsWanted)' != 'true'">R8 doesn't produce a mapping file</_DdBuildIdSkipReason>
       <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(DatadogApiKey)' == '' AND '$(DATADOG_API_KEY)' == ''">DATADOG_API_KEY is not set</_DdBuildIdSkipReason>
     </PropertyGroup>
 
-    <!-- The installed datadog-ci must have the command the mapping upload uses. -->
+    <!-- The installed datadog-ci must have the commands the uploads use. -->
     <Exec Command="datadog-ci jvm-mapping-symbols upload --help"
-          Condition="'$(_DdBuildIdSkipReason)' == ''"
+          Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdAndroidMappingExpected)' == 'true'"
           IgnoreExitCode="true"
           IgnoreStandardErrorWarningFormat="true"
           StandardOutputImportance="low"
           StandardErrorImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_DdMappingCommandExitCode" />
     </Exec>
+    <Exec Command="datadog-ci ndk-symbols upload --help"
+          Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdNativeSymbolsWanted)' == 'true'"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          StandardOutputImportance="low"
+          StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_DdNdkCommandExitCode" />
+    </Exec>
+    <PropertyGroup>
+      <_DdMappingCommandMissing Condition="'$(_DdMappingCommandExitCode)' != '' AND '$(_DdMappingCommandExitCode)' != '0'">true</_DdMappingCommandMissing>
+      <_DdNdkCommandMissing Condition="'$(_DdNdkCommandExitCode)' != '' AND '$(_DdNdkCommandExitCode)' != '0'">true</_DdNdkCommandMissing>
+    </PropertyGroup>
     <Exec Command="datadog-ci version"
-          Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdMappingCommandExitCode)' != '0'"
+          Condition="'$(_DdMappingCommandMissing)' == 'true' OR '$(_DdNdkCommandMissing)' == 'true'"
           IgnoreExitCode="true"
           IgnoreStandardErrorWarningFormat="true"
           StandardOutputImportance="low"
           StandardErrorImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_DdCliVersionExitCode" />
     </Exec>
-    <PropertyGroup Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdMappingCommandExitCode)' != '0'">
-      <_DdBuildIdSkipReason Condition="'$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no jvm-mapping-symbols command; upgrade it</_DdBuildIdSkipReason>
-      <_DdBuildIdSkipReason Condition="'$(_DdCliVersionExitCode)' != '0'">datadog-ci is not installed</_DdBuildIdSkipReason>
+    <PropertyGroup>
+      <_DdNativeSymbolsCliProblem Condition="'$(_DdNdkCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no ndk-symbols command; upgrade it</_DdNativeSymbolsCliProblem>
+      <_DdNativeSymbolsCliProblem Condition="'$(_DdNdkCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' != '0'">datadog-ci is not installed</_DdNativeSymbolsCliProblem>
+      <_DdBuildIdSkipReason Condition="'$(_DdMappingCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no jvm-mapping-symbols command; upgrade it</_DdBuildIdSkipReason>
+      <_DdBuildIdSkipReason Condition="'$(_DdMappingCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' != '0'">datadog-ci is not installed</_DdBuildIdSkipReason>
+      <!-- Without a mapping file, the ID would only key the native symbols. -->
+      <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdAndroidMappingExpected)' != 'true' AND '$(_DdNativeSymbolsCliProblem)' != ''">$(_DdNativeSymbolsCliProblem)</_DdBuildIdSkipReason>
     </PropertyGroup>
 
     <PropertyGroup Condition="'$(_DdBuildIdSkipReason)' == ''">
@@ -95,14 +123,19 @@
     <Delete Files="$(_DdPublishedBuildIdFile)" Condition="'$(_DdAndroidBuildIdShipped)' != 'true' AND '$(_IsPublishing)' == 'true'" ContinueOnError="true" />
 
     <PropertyGroup>
-      <_DdNoBuildIdMappingNote Condition="$(_DdBuildIdSkipReason.StartsWith('R8'))">there's no mapping file to upload</_DdNoBuildIdMappingNote>
-      <_DdNoBuildIdMappingNote Condition="'$(_DdBuildIdSkipReason)' == 'DATADOG_API_KEY is not set' OR '$(_DdBuildIdSkipReason)' == 'datadog-ci is not installed'">no symbols are uploaded</_DdNoBuildIdMappingNote>
+      <_DdNoBuildIdMappingNote Condition="'$(_DdAndroidMappingExpected)' != 'true'">there's no mapping file to upload</_DdNoBuildIdMappingNote>
+      <_DdNoBuildIdMappingNote Condition="'$(_DdNoBuildIdMappingNote)' == '' AND ('$(_DdBuildIdSkipReason)' == 'DATADOG_API_KEY is not set' OR '$(_DdBuildIdSkipReason)' == 'datadog-ci is not installed')">no symbols are uploaded</_DdNoBuildIdMappingNote>
       <!-- With CoreCLR or NativeAOT this also shows in plain builds, which upload nothing. -->
-      <_DdNoBuildIdMappingNote Condition="$(_DdBuildIdSkipReason.Contains('Mono runtime'))">a publish uploads the mapping file by service and version</_DdNoBuildIdMappingNote>
+      <_DdNoBuildIdMappingNote Condition="'$(_DdNoBuildIdMappingNote)' == '' AND $(_DdBuildIdSkipReason.Contains('Mono runtime'))">a publish uploads the mapping file by service and version</_DdNoBuildIdMappingNote>
       <_DdNoBuildIdMappingNote Condition="'$(_DdNoBuildIdMappingNote)' == ''">the mapping file is uploaded by service and version</_DdNoBuildIdMappingNote>
     </PropertyGroup>
+    <PropertyGroup Condition="'$(_DdAndroidBuildIdShipped)' == 'true'">
+      <_DdBuildIdKeyedUploads Condition="'$(_DdAndroidMappingExpected)' == 'true'">the mapping file</_DdBuildIdKeyedUploads>
+      <_DdBuildIdKeyedUploads Condition="'$(_DdNativeSymbolsWanted)' == 'true' AND '$(_DdNativeSymbolsCliProblem)' == '' AND '$(_DdBuildIdKeyedUploads)' != ''">the mapping file and the native symbols</_DdBuildIdKeyedUploads>
+      <_DdBuildIdKeyedUploads Condition="'$(_DdNativeSymbolsWanted)' == 'true' AND '$(_DdNativeSymbolsCliProblem)' == '' AND '$(_DdBuildIdKeyedUploads)' == ''">the native symbols</_DdBuildIdKeyedUploads>
+    </PropertyGroup>
     <Message Importance="high"
-             Text="Datadog: shipping Android build ID $(_DdAndroidBuildId); the mapping file will be uploaded keyed by it."
+             Text="Datadog: shipping Android build ID $(_DdAndroidBuildId); $(_DdBuildIdKeyedUploads) will be uploaded keyed by it."
              Condition="'$(_DdAndroidBuildIdShipped)' == 'true'" />
     <Message Importance="high"
              Text="Datadog: not shipping an Android build ID ($(_DdBuildIdSkipReason)); $(_DdNoBuildIdMappingNote)."
@@ -116,7 +149,7 @@
        skipped and the missing mapping is reported as a failed upload. -->
   <Target Name="_DdRewriteMissingMapping"
           BeforeTargets="_CompileToDalvik"
-          Condition="'$(_DdAndroidBuildIdShipped)' == 'true' AND '$(AndroidProguardMappingFile)' != '' AND !Exists('$(AndroidProguardMappingFile)') AND '$(_AndroidStampDirectory)' != '' AND Exists('$(_AndroidStampDirectory)_CompileToDalvik.stamp')">
+          Condition="'$(_DdAndroidBuildIdShipped)' == 'true' AND '$(_DdAndroidMappingExpected)' == 'true' AND '$(AndroidProguardMappingFile)' != '' AND !Exists('$(AndroidProguardMappingFile)') AND '$(_AndroidStampDirectory)' != '' AND Exists('$(_AndroidStampDirectory)_CompileToDalvik.stamp')">
     <Message Importance="high" Text="Datadog: $(AndroidProguardMappingFile) is missing; running R8 again to write it." />
     <Delete Files="$(_AndroidStampDirectory)_CompileToDalvik.stamp" />
   </Target>
