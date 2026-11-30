@@ -544,6 +544,43 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         Assert.Contains("warning : Datadog: one or more symbol uploads FAILED", result.Output);
     }
 
+    [UnixTheory]
+    [InlineData(true, false, "the compiled C# libraries have no symbols")]
+    [InlineData(false, true, "2 of the app's 2 compiled C# libraries were not prepared for upload")]
+    public void SuggestsDebugLikeModeWhenTheAndroidBuildChanged(bool monoStripsAnyway, bool packagingBypassesSdk, string problem)
+    {
+        var result = Publish(monoStripsAnyway: monoStripsAnyway, packagingBypassesSdk: packagingBypassesSdk);
+
+        Assert.Contains($"warning : Datadog: the SDK can't keep the symbols of the app's compiled C# libraries with this Android build ({problem}", result.Output);
+        Assert.Contains("-p:AndroidIncludeDebugSymbols=true -p:TrimmerRemoveSymbols=false on the command line", result.Output);
+        // Still a warning, not an error.
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [UnixTheory]
+    // The library check itself failed: the Android build is fine.
+    [InlineData("check failed", "Android native symbols: FAILED (checking the compiled C# libraries for symbols failed")]
+    // An upload that failed: the Android build is fine.
+    [InlineData("upload failed", "Android native symbols: FAILED (some library uploads failed")]
+    // The setting can't apply: debug-like mode wouldn't change that.
+    [InlineData("not Mono", "no Android native symbols uploaded")]
+    // Already in debug-like mode.
+    [InlineData("debug-like", "Android native symbols: FAILED (the compiled C# libraries have no symbols")]
+    public void SuggestsDebugLikeModeOnlyWhenItWouldHelp(string scenario, string outcome)
+    {
+        var result = scenario switch
+        {
+            "check failed" => Publish(lateProperties: "<_DdDebugIdManifestGeneratorDll>$(MSBuildProjectDirectory)/missing-tool.dll</_DdDebugIdManifestGeneratorDll>"),
+            "upload failed" => Publish(ndkOutput: "Native libraries: 1 uploaded, 0 skipped, 1 failed.\n❌ Some symbol files may not been uploaded correctly."),
+            "not Mono" => Publish(mono: false),
+            "debug-like" => Publish(debugLike: true, monoStripsAnyway: true),
+            _ => throw new ArgumentException(scenario),
+        };
+
+        Assert.Contains(outcome, result.Output);
+        Assert.DoesNotContain("the SDK can't keep the symbols", result.Output);
+    }
+
     [UnixFact]
     public void UploadsTheLibrariesAsTheyAreInDebugLikeMode()
     {

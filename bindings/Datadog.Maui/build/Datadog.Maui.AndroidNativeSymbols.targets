@@ -207,6 +207,7 @@
     <PropertyGroup>
       <_DdNativeSymbolsProblem Condition="'@(_DdPackagedAotLibrary)' == ''">no compiled C# library was found among the app's native libraries</_DdNativeSymbolsProblem>
       <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsProblem)' == '' AND '@(_DdUnslimmedAotLibrary)' != ''">@(_DdUnslimmedAotLibrary->Count()) of the app's @(_DdPackagedAotLibrary->Count()) compiled C# libraries were not prepared for upload (the Android build changed)</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsBuildChanged Condition="'$(_DdNativeSymbolsProblem)' != ''">true</_DdNativeSymbolsBuildChanged>
     </PropertyGroup>
 
     <!-- What gets uploaded, after the publish: the full library of each packaged one. -->
@@ -266,6 +267,7 @@
       <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdCanUpload)' != 'true'">datadog-ci or DATADOG_API_KEY is missing</_DdNativeSymbolsSkipReason>
       <!-- Check 2 never ran: the Android build no longer has the step it hooks. -->
       <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsProblem)' == '' AND '$(_DdPackagedAotChecked)' != 'true'">the SDK couldn't check the app's packaged C# libraries (the Android build changed)</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsBuildChanged Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdPackagedAotChecked)' != 'true'">true</_DdNativeSymbolsBuildChanged>
       <!-- Skipped anyway: a problem found before packaging is no failure of an upload that
            wasn't to run (the app still got stripped copies). -->
       <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsSkipReason)' != ''"></_DdNativeSymbolsProblem>
@@ -318,12 +320,20 @@
     </Exec>
     <PropertyGroup Condition="'$(_DdNativeSymbolsCheckExitCode)' != ''">
       <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsCheckExitCode)' == '2'">the compiled C# libraries have no symbols (see the lines above; the Android build stripped them)</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsBuildChanged Condition="'$(_DdNativeSymbolsCheckExitCode)' == '2'">true</_DdNativeSymbolsBuildChanged>
       <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsCheckExitCode)' != '0' AND '$(_DdNativeSymbolsCheckExitCode)' != '2' AND '$(_DdNativeSymbolsCheckExitCode)' != '3'">checking the compiled C# libraries for symbols failed (exit $(_DdNativeSymbolsCheckExitCode))</_DdNativeSymbolsProblem>
       <_DdNativeSymbolsCheckPassed Condition="'$(_DdNativeSymbolsCheckExitCode)' == '0' OR '$(_DdNativeSymbolsCheckExitCode)' == '3'">true</_DdNativeSymbolsCheckPassed>
     </PropertyGroup>
     <ItemGroup Condition="'$(_DdNativeSymbolsCheckExitCode)' == '3'">
       <_DdNativeSymbolsWithoutLines Include="@(_DdNativeSymbolsSource)" />
     </ItemGroup>
+
+    <!-- The Android build no longer works the way the SDK relies on (most likely a newer .NET
+         workload), so the SDK can't keep the libraries' symbols. Android's debug-like mode keeps
+         them without the SDK's help, at a cost; not suggested when the app already builds that
+         way, nor for failures that have nothing to do with the Android build. -->
+    <Warning Condition="'$(_DdNativeSymbolsBuildChanged)' == 'true' AND '$(_DdNativeSymbolsProblem)' != '' AND '$(_DdNativeSymbolsMode)' == 'slim'"
+             Text="Datadog: the SDK can't keep the symbols of the app's compiled C# libraries with this Android build ($(_DdNativeSymbolsProblem)). To upload native symbols anyway, build in Android's debug-like mode, with -p:AndroidIncludeDebugSymbols=true -p:TrimmerRemoveSymbols=false on the command line; it makes the app bigger and slower to start (see SYMBOLS.md)." />
 
     <Message Importance="high"
              Text="Datadog: Uploading $(_DdNativeSymbolsStagedCount) Android native libraries staged in $(_DdNdkUploadDirectory), keyed by build ID $(_DdAndroidBuildId)"
