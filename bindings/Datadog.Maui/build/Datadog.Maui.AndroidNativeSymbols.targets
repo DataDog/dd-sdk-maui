@@ -263,6 +263,7 @@
     <PropertyGroup>
       <_DdNativeSymbolsSkipReason>$(_DdNativeSymbolsOffReason)</_DdNativeSymbolsSkipReason>
       <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsCliProblem)' != ''">$(_DdNativeSymbolsCliProblem)</_DdNativeSymbolsSkipReason>
+      <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdBuildIdDecided)' != 'true'">this build didn't decide the app's build ID (no build ran)</_DdNativeSymbolsSkipReason>
       <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdAndroidBuildIdShipped)' != 'true'">no build ID shipped: $(_DdBuildIdSkipReason)</_DdNativeSymbolsSkipReason>
       <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdCanUpload)' != 'true'">datadog-ci or DATADOG_API_KEY is missing</_DdNativeSymbolsSkipReason>
       <!-- Check 2 never ran: the Android build no longer has the step it hooks. -->

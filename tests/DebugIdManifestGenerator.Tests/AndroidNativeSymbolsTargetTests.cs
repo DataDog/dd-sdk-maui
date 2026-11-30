@@ -100,7 +100,8 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         bool failOnError = false,
         string linesIn = "all",
         string lateProperties = "",
-        string ndkOutput = NdkUploaded)
+        string ndkOutput = NdkUploaded,
+        string targets = "BeforeBuild;_TestPackage;DatadogUploadMapping;DatadogUploadNdkSymbols;DatadogSymbolReport")
     {
         var root = _workDir.FullName;
         var obj = Directory.CreateDirectory(Path.Combine(root, "obj")).FullName;
@@ -264,7 +265,7 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (var arg in new[] { "msbuild", project, "-nologo", "-v:n", "-t:BeforeBuild;_TestPackage;DatadogUploadMapping;DatadogUploadNdkSymbols;DatadogSymbolReport" })
+        foreach (var arg in new[] { "msbuild", project, "-nologo", "-v:n", "-t:" + targets })
         {
             startInfo.ArgumentList.Add(arg);
         }
@@ -663,6 +664,19 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         Assert.Contains("Android native symbols: upload not verified", result.Output);
         Assert.Contains("could not confirm these symbol uploads: Android native symbols", result.Output);
         Assert.DoesNotContain("symbol uploads FAILED", result.Output);
+    }
+
+    [UnixFact]
+    public void SkipsTheNativeSymbolsWhenNoBuildDecidedTheBuildId()
+    {
+        Assert.NotNull(Publish().NdkArgs);
+
+        // The upload called without a build, as `dotnet msbuild -t:DatadogUploadNdkSymbols` does:
+        // no build ID was decided, so there's nothing to key the libraries by.
+        var result = Publish(targets: "DatadogUploadNdkSymbols;DatadogSymbolReport");
+
+        Assert.Null(result.NdkArgs);
+        Assert.Contains("Android native symbols: skipped (this build didn't decide the app's build ID (no build ran))", result.Output);
     }
 
     [UnixFact]
