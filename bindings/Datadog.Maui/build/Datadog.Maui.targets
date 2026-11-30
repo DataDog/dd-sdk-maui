@@ -228,23 +228,33 @@
       <!-- Keyed by the build ID this build packaged into the app (see Datadog.Maui.AndroidBuildId.targets).
            Without one, the mapping is uploaded by service and version, as before. -->
       <_DdMappingByBuildId Condition="'$(_DdAndroidBuildIdShipped)' == 'true'">true</_DdMappingByBuildId>
+      <!-- Only a build ID this build decided is trusted. Without a decision, no build ran (for
+           example when this target is called directly, -t:DatadogUploadMapping): the
+           published app may carry an ID from an earlier publish, which an upload by service and
+           version would never match. Nothing is uploaded then; SYMBOLS.md shows how to upload
+           the mapping of an earlier publish with datadog-ci. -->
+      <_DdMappingNotDecided Condition="'$(AndroidApplication)' == 'true' AND '$(_DdBuildIdDecided)' != 'true'">true</_DdMappingNotDecided>
+      <_DdMappingCanUpload Condition="'$(_DdCanUpload)' == 'true' AND '$(_DdMappingNotDecided)' != 'true'">true</_DdMappingCanUpload>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(_DdCanUpload)' == 'true' AND '$(_DdMappingNotDecided)' == 'true' AND Exists('$(_DdMappingPath)')">
+      <_DdMappingUploadProblem>this build didn't decide the app's build ID (no build ran); upload the mapping with datadog-ci and the datadog.buildId copy next to the published app, see SYMBOLS.md</_DdMappingUploadProblem>
     </PropertyGroup>
 
     <Message Importance="high"
              Text="Datadog: Skipping mapping upload — mapping.txt not found at $(_DdMappingPath). R8/ProGuard may be disabled."
-             Condition="'$(_DdCanUpload)' == 'true' AND !Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' != 'true'" />
+             Condition="'$(_DdMappingCanUpload)' == 'true' AND !Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' != 'true'" />
     <!-- The app ships a build ID only when R8 is set to write a mapping: without it, the
          backend can't find any mapping for the app's events. -->
-    <PropertyGroup Condition="'$(_DdCanUpload)' == 'true' AND !Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' == 'true'">
+    <PropertyGroup Condition="'$(_DdMappingCanUpload)' == 'true' AND !Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' == 'true'">
       <_DdMappingUploadProblem>mapping.txt not found at $(_DdMappingPath), but the app ships build ID $(_DdAndroidBuildId)</_DdMappingUploadProblem>
     </PropertyGroup>
 
     <Message Importance="high"
              Text="Datadog: Uploading Android mapping from $(_DdMappingPath), keyed by build ID $(_DdAndroidBuildId)"
-             Condition="'$(_DdCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' == 'true'" />
+             Condition="'$(_DdMappingCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' == 'true'" />
     <Message Importance="high"
              Text="Datadog: Uploading Android mapping from $(_DdMappingPath)"
-             Condition="'$(_DdCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' != 'true'" />
+             Condition="'$(_DdMappingCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' != 'true'" />
 
     <!-- IgnoreStandardErrorWarningFormat and the captured output: see DatadogUploadDsym.
          Both commands exit 0 when the upload failed. `flutter-symbols upload` also prints
@@ -258,7 +268,7 @@
          Without one, an empty flavor option makes flutter-symbols send the same empty variant as
          the app's events, instead of its default "release", which the backend would never match. -->
     <Exec Command="datadog-ci jvm-mapping-symbols upload &quot;$(_DdMappingPath)&quot; --build-id &quot;$(_DdAndroidBuildId)&quot; --service-name &quot;$(DatadogServiceName)&quot; --version &quot;$(ApplicationDisplayVersion)&quot;"
-          Condition="'$(_DdCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' == 'true'"
+          Condition="'$(_DdMappingCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' == 'true'"
           EnvironmentVariables="$(_DdUploadEnv)"
           ConsoleToMSBuild="true"
           IgnoreStandardErrorWarningFormat="true"
@@ -268,7 +278,7 @@
       <Output TaskParameter="ConsoleOutput" ItemName="_DdMappingUploadOutput" />
     </Exec>
     <Exec Command="datadog-ci flutter-symbols upload --android-mapping --android-mapping-location &quot;$(_DdMappingPath)&quot; --service-name &quot;$(DatadogServiceName)&quot; --version &quot;$(ApplicationDisplayVersion)&quot; --flavor &quot;&quot;"
-          Condition="'$(_DdCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' != 'true'"
+          Condition="'$(_DdMappingCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' != 'true'"
           EnvironmentVariables="$(_DdUploadEnv)"
           ConsoleToMSBuild="true"
           IgnoreStandardErrorWarningFormat="true"
@@ -530,9 +540,10 @@
       <_DdBuildIdStatus Condition="'$(_DdAndroidBuildIdShipped)' == 'true'">$(_DdAndroidBuildId) — copy at $(_DdPublishedBuildIdFile)</_DdBuildIdStatus>
       <_DdBuildIdStatus Condition="'$(_DdBuildIdSkipReason)' != ''">not shipped ($(_DdBuildIdSkipReason))</_DdBuildIdStatus>
       <_DdBuildIdStatus Condition="'$(_DdBuildIdProblem)' != ''">FAILED ($(_DdBuildIdProblem))</_DdBuildIdStatus>
+      <_DdBuildIdStatus Condition="'$(_DdBuildIdStatus)' == '' AND '$(AndroidApplication)' == 'true' AND '$(_DdBuildIdDecided)' != 'true'">not decided in this build (no build ran)</_DdBuildIdStatus>
       <_DdBuildIdStatus Condition="'$(_DdBuildIdStatus)' == ''">not shipped</_DdBuildIdStatus>
       <!-- How the mapping was (or was to be) uploaded; not shown when no upload was attempted. -->
-      <_DdMappingKey Condition="'$(_DdMappingUploadExitCode)' != '' OR '$(_DdMappingUploadProblem)' != ''">, keyed by service and version</_DdMappingKey>
+      <_DdMappingKey Condition="('$(_DdMappingUploadExitCode)' != '' OR '$(_DdMappingUploadProblem)' != '') AND '$(_DdMappingNotDecided)' != 'true'">, keyed by service and version</_DdMappingKey>
       <_DdMappingKey Condition="'$(_DdMappingKey)' != '' AND '$(_DdMappingByBuildId)' == 'true'">, keyed by build ID</_DdMappingKey>
     </PropertyGroup>
     <Message Importance="high"

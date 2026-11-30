@@ -97,6 +97,9 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
     /// <param name="packageWithoutBuildId">Whether packaging leaves the build ID out of the packages.</param>
     /// <param name="otherAppBuildId">If set, another app's APK, with this build ID, sits in the publish folder.</param>
     /// <param name="fakeR8">Whether a stand-in for R8 writes the mapping file, skipped like R8 while its stamp in obj/ is up to date.</param>
+    /// <param name="runPublish">Whether a stand-in for Publish runs, and with it what's hooked after it.</param>
+    /// <param name="failBeforePackaging">Whether the build fails after the build ID is decided, before packaging.</param>
+    /// <param name="targets">Targets to call instead of a build, as `dotnet msbuild -t:…` does.</param>
     private Result Publish(
         bool publishing = true,
         string linkTool = "r8",
@@ -121,6 +124,9 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         string? otherAppBuildId = null,
         bool failOnError = false,
         bool fakeR8 = false,
+        bool runPublish = false,
+        bool failBeforePackaging = false,
+        string? targets = null,
         string uploadOutput = Uploaded)
     {
         formats ??= new[] { "apk", "aab" };
@@ -249,8 +255,17 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
                 <!-- Above, publishing copies the packages, unless (like Android's same-size,
                      fixed-timestamp packages) it decides the copies already there are unchanged. -->
               </Target>
+              <Target Name="Publish" />
+              <Target Name="_TestFail">
+                <Error Text="Simulated build failure" />
+              </Target>
             </Project>
             """);
+        targets ??= string.Join(";", new[] { "BeforeBuild" }
+            .Concat(failBeforePackaging ? new[] { "_TestFail" } : Array.Empty<string>())
+            .Concat(new[] { "_CompileToDalvik", "_TestPackage" })
+            .Concat(runPublish ? new[] { "Publish" } : Array.Empty<string>())
+            .Concat(new[] { "DatadogUploadMapping", "DatadogSymbolReport" }));
 
         var startInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
@@ -258,7 +273,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (var arg in new[] { "msbuild", project, "-nologo", "-v:n", "-t:BeforeBuild;_CompileToDalvik;_TestPackage;DatadogUploadMapping;DatadogSymbolReport" })
+        foreach (var arg in new[] { "msbuild", project, "-nologo", "-v:n", "-t:" + targets })
         {
             startInfo.ArgumentList.Add(arg);
         }
@@ -400,12 +415,78 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         Assert.NotNull(first.GeneratedBuildId);
         Assert.NotNull(first.PublishedBuildId);
 
-        var result = Publish(hasMappingCommand: false);
+        var result = Publish(hasMappingCommand: false, runPublish: true);
 
         Assert.Null(result.GeneratedBuildId);
         Assert.Null(result.BuiltApkBuildId);
         // The copy next to the published app can't be mistaken for this build's.
         Assert.Null(result.PublishedBuildId);
+    }
+
+    [UnixFact]
+    public void KeepsThePublishedCopyWhenALaterPublishFails()
+    {
+        var firstId = Publish(runPublish: true).GeneratedBuildId;
+        Assert.NotNull(firstId);
+
+        // A publish that ships no ID (uploads off) and fails before packaging: the earlier app is
+        // still the one in the publish folder, and its copy stays, for a manual upload.
+        var result = Publish(uploadSymbols: false, failBeforePackaging: true, runPublish: true);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("Simulated build failure", result.Output);
+        Assert.Equal(firstId, ReadPackagedId(Path.Combine(result.Root, "publish", result.PackageName + "-Signed.apk"), "assets/datadog.buildId"));
+        Assert.Equal(firstId, result.PublishedBuildId);
+    }
+
+    [UnixFact]
+    public void RemovesThePublishedCopyAfterAPublishWithoutThePublishingFlag()
+    {
+        Assert.NotNull(Publish(runPublish: true).PublishedBuildId);
+
+        // `dotnet msbuild -t:Publish` doesn't set _IsPublishing: no ID ships, the packages it
+        // publishes carry none, so the copy of the earlier one goes too.
+        var result = Publish(publishing: false, runPublish: true);
+
+        Assert.Null(result.BuiltApkBuildId);
+        Assert.Null(ReadPackagedId(Path.Combine(result.Root, "publish", result.PackageName + "-Signed.apk"), "assets/datadog.buildId"));
+        Assert.Null(result.PublishedBuildId);
+    }
+
+    [UnixTheory]
+    // The upload called directly, as `dotnet msbuild -t:DatadogUploadMapping` does.
+    [InlineData("DatadogUploadMapping;DatadogSymbolReport")]
+    // A publish that doesn't build first, as a publish with NoBuild would if Android allowed it.
+    [InlineData("Publish")]
+    public void UploadsNoMappingWhenNoBuildDecidedTheBuildId(string targets)
+    {
+        var publishedId = Publish(runPublish: true).GeneratedBuildId;
+        Assert.NotNull(publishedId);
+
+        // No build ran: the published app carries an ID this run knows nothing about, so nothing
+        // is uploaded rather than a mapping its events would never match, and the copy of its ID
+        // stays next to it.
+        var result = Publish(targets: targets);
+
+        Assert.Null(result.JvmArgs);
+        Assert.Null(result.FlutterArgs);
+        Assert.Contains("Android build ID: not decided in this build (no build ran)", result.Output);
+        Assert.Contains("Android mapping: FAILED (this build didn't decide the app's build ID (no build ran)", result.Output);
+        Assert.DoesNotContain("keyed by service and version", result.Output);
+        Assert.Contains("warning : Datadog: one or more symbol uploads FAILED", result.Output);
+        Assert.Equal(publishedId, result.PublishedBuildId);
+    }
+
+    [UnixFact]
+    public void ReportsNothingWhenNoBuildDecidedTheBuildIdAndThereIsNoMapping()
+    {
+        // Without a mapping file there's nothing a decision would have changed.
+        var result = Publish(mappingFile: false, targets: "DatadogUploadMapping;DatadogSymbolReport");
+
+        Assert.Null(result.JvmArgs);
+        Assert.Null(result.FlutterArgs);
+        Assert.DoesNotContain("FAILED", result.Output);
+        Assert.Equal(0, result.ExitCode);
     }
 
     [UnixFact]

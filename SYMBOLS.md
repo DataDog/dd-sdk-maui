@@ -240,6 +240,9 @@ Ensure R8 is enabled in your `.csproj` with `<AndroidLinkTool>r8</AndroidLinkToo
 **"not shipping an Android build ID (the installed datadog-ci has no jvm-mapping-symbols command; upgrade it)"**
 Upgrade `datadog-ci` (`npm install -g @datadog/datadog-ci`). Until then, the mapping file is uploaded by service and version.
 
+**"Android mapping: FAILED (this build didn't decide the app's build ID (no build ran); …)"**
+The mapping upload ran without a build, for example with `dotnet msbuild -t:DatadogUploadMapping`, so the SDK doesn't know which build ID the published app carries. It uploads nothing rather than a mapping file the app's events might never match. Publish again, or upload the published app's mapping file with `datadog-ci` and the `datadog.buildId` copy next to it, as shown above.
+
 **"Skipping Portable PDB upload — no debug-id manifest found"**
 The debug ID manifest (`dd_debug_ids.json`) is generated during `Build`, which `Publish` depends on. If it's missing, check that `DebugSymbols` and `DebugType` are set (`<DebugType>portable</DebugType>`) and that the build itself succeeded.
 

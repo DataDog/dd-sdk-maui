@@ -39,6 +39,8 @@
          With CoreCLR or NativeAOT, the Android SDK marks plain builds as publishing too, so
          a publish can't be told from a build: those apps keep the upload by service and version. -->
     <PropertyGroup>
+      <!-- The uploads after the publish only trust what this build decided (DatadogUploadMapping). -->
+      <_DdBuildIdDecided>true</_DdBuildIdDecided>
       <_DdBuildIdSkipReason Condition="'$(DatadogUploadSymbols)' != 'true'">symbol uploads are off</_DdBuildIdSkipReason>
       <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_IsPublishing)' != 'true'">not a dotnet publish</_DdBuildIdSkipReason>
       <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND ('$(UseMonoRuntime)' == 'false' OR '$(PublishAot)' == 'true')">the app doesn't use the Mono runtime</_DdBuildIdSkipReason>
@@ -88,11 +90,10 @@
          mapping behind it would stop the backend from finding the mapping by service and
          version. The asset is only packaged while it's listed, and the app's assets are
          regenerated on each build (the debug ID manifest is rewritten every time); a publish
-         also checks its package carries no ID (_DdCheckPackagedAndroidBuildId). A publish also
-         removes the copy kept next to the published app, so it can't be mistaken for this
-         build's; other builds leave the publish folder alone. -->
+         also checks its package carries no ID (_DdCheckPackagedAndroidBuildId). The copy kept
+         next to the published app is only removed once a publish completes
+         (_DdRemovePublishedBuildIdCopy). -->
     <Delete Files="$(_DdAndroidBuildIdFile)" Condition="'$(_DdAndroidBuildIdShipped)' != 'true'" ContinueOnError="true" />
-    <Delete Files="$(_DdPublishedBuildIdFile)" Condition="'$(_DdAndroidBuildIdShipped)' != 'true' AND '$(_IsPublishing)' == 'true'" ContinueOnError="true" />
 
     <PropertyGroup>
       <_DdNoBuildIdMappingNote Condition="$(_DdBuildIdSkipReason.StartsWith('R8'))">there's no mapping file to upload</_DdNoBuildIdMappingNote>
@@ -107,6 +108,18 @@
     <Message Importance="high"
              Text="Datadog: not shipping an Android build ID ($(_DdBuildIdSkipReason)); $(_DdNoBuildIdMappingNote)."
              Condition="'$(_DdAndroidBuildIdShipped)' != 'true' AND '$(DatadogUploadSymbols)' == 'true' AND '$(_IsPublishing)' == 'true'" />
+  </Target>
+
+  <!-- A publish that shipped no ID removes the copy of an earlier ID kept next to the published
+       app, so it can't be mistaken for this build's: the packages it just published carry none.
+       Only once the publish completed: a build that fails leaves the earlier packages in the
+       publish folder, and their copy is what a failed upload of theirs is redone with. Not when
+       this build didn't decide the ID either: then it didn't package the app again. -->
+  <Target Name="_DdRemovePublishedBuildIdCopy"
+          AfterTargets="Publish"
+          DependsOnTargets="_DdAndroidBuildIdPaths"
+          Condition="'$(_DdBuildIdDecided)' == 'true' AND '$(_DdAndroidBuildIdShipped)' != 'true'">
+    <Delete Files="$(_DdPublishedBuildIdFile)" ContinueOnError="true" />
   </Target>
 
   <!-- R8 is skipped when its outputs in obj/ are up to date, even if the mapping file it wrote
