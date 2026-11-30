@@ -275,6 +275,9 @@ Ensure R8 is enabled in your `.csproj` with `<AndroidLinkTool>r8</AndroidLinkToo
 **"not shipping an Android build ID (the installed datadog-ci has no jvm-mapping-symbols command; upgrade it)"**
 Upgrade `datadog-ci` (`npm install -g @datadog/datadog-ci`). Until then, the mapping file is uploaded by service and version.
 
+**"Android mapping: FAILED (this build didn't decide the app's build ID (no build ran); …)"**
+The mapping upload ran without a build, for example with `dotnet msbuild -t:DatadogUploadMapping`, so the SDK doesn't know which build ID the published app carries. It uploads nothing rather than a mapping file the app's events might never match. Publish again, or upload the published app's mapping file with `datadog-ci` and the `datadog.buildId` copy next to it, as shown above.
+
 **"no Android native symbols uploaded: the installed datadog-ci has no ndk-symbols command; upgrade it"**
 Upgrade `datadog-ci` (`npm install -g @datadog/datadog-ci`). Everything else is uploaded as without `DatadogUploadAndroidNativeSymbols`.
 
