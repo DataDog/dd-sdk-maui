@@ -16,9 +16,9 @@
     - R8 produces a mapping file (AndroidLinkTool=r8, AndroidCreateProguardMappingFile not false),
       or, without one, native symbols are to be uploaded;
     - an API key is set, and the installed datadog-ci has the commands the uploads use:
-      `jvm-mapping-symbols` for a mapping file, `ndk-symbols` for native symbols (checked by
+      `jvm-mappings` for a mapping file, `ndk-symbols` for native symbols (checked by
       running them, not by datadog-ci's version, so local and pre-release builds work too).
-      Without `jvm-mapping-symbols` no ID ships when there's a mapping file; without
+      Without `jvm-mappings` no ID ships when there's a mapping file; without
       `ndk-symbols` the native symbols are skipped, with a warning.
 
   Otherwise no ID ships, and the mapping is uploaded as before, by service and version.
@@ -62,7 +62,7 @@
     </PropertyGroup>
 
     <!-- The installed datadog-ci must have the commands the uploads use. -->
-    <Exec Command="datadog-ci jvm-mapping-symbols upload --help"
+    <Exec Command="datadog-ci jvm-mappings upload --help"
           Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdAndroidMappingExpected)' == 'true'"
           IgnoreExitCode="true"
           IgnoreStandardErrorWarningFormat="true"
@@ -93,7 +93,7 @@
     <PropertyGroup>
       <_DdNativeSymbolsCliProblem Condition="'$(_DdNdkCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no ndk-symbols command; upgrade it</_DdNativeSymbolsCliProblem>
       <_DdNativeSymbolsCliProblem Condition="'$(_DdNdkCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' != '0'">datadog-ci is not installed</_DdNativeSymbolsCliProblem>
-      <_DdBuildIdSkipReason Condition="'$(_DdMappingCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no jvm-mapping-symbols command; upgrade it</_DdBuildIdSkipReason>
+      <_DdBuildIdSkipReason Condition="'$(_DdMappingCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no jvm-mappings command; upgrade it</_DdBuildIdSkipReason>
       <_DdBuildIdSkipReason Condition="'$(_DdMappingCommandMissing)' == 'true' AND '$(_DdCliVersionExitCode)' != '0'">datadog-ci is not installed</_DdBuildIdSkipReason>
       <!-- Without a mapping file, the ID would only key the native symbols. -->
       <_DdBuildIdSkipReason Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdAndroidMappingExpected)' != 'true' AND '$(_DdNativeSymbolsCliProblem)' != ''">$(_DdNativeSymbolsCliProblem)</_DdBuildIdSkipReason>
@@ -173,7 +173,7 @@
        When it shipped none, the package must carry none: an ID left from an earlier build
        would keep the backend from finding the mapping uploaded by service and version.
        A copy of a shipped ID is kept next to the published app, so that a failed upload can be
-       redone later with `datadog-ci jvm-mapping-symbols upload`, passing it as the build ID file. -->
+       redone later with `datadog-ci jvm-mappings upload`, passing it as the build ID file. -->
   <Target Name="_DdCheckPackagedAndroidBuildId"
           DependsOnTargets="_DdAndroidBuildIdPaths"
           Condition="'$(_DdAndroidBuildIdShipped)' == 'true' OR ('$(_DdBuildIdSkipReason)' != '' AND '$(DatadogUploadSymbols)' == 'true' AND '$(_IsPublishing)' == 'true')">

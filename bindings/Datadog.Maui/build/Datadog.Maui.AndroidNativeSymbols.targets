@@ -275,7 +275,7 @@
     </PropertyGroup>
 
     <!-- Settings that keep the opt-in from doing anything; an old datadog-ci too, including one
-         that keeps the build ID from shipping (no jvm-mapping-symbols). -->
+         that keeps the build ID from shipping (no jvm-mappings). -->
     <Warning Condition="'$(_DdNativeSymbolsOffReason)' != '' OR '$(_DdNativeSymbolsCliProblem)' != '' OR ('$(_DdAndroidBuildIdShipped)' != 'true' AND $(_DdBuildIdSkipReason.Contains('upgrade it')))"
              Text="Datadog: no Android native symbols uploaded: $(_DdNativeSymbolsSkipReason). Native crashes in C# code won't show C# methods and lines." />
 

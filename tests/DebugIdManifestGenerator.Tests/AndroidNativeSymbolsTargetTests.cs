@@ -137,7 +137,7 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         WriteScript(Path.Combine(fakeBin, "datadog-ci"),
             "#!/bin/sh\n" +
             "if [ \"$1\" = version ]; then echo v0.0.0; exit 0; fi\n" +
-            "if [ \"$1\" = jvm-mapping-symbols ]; then\n" +
+            "if [ \"$1\" = jvm-mappings ]; then\n" +
             (mappingCommand ? "" : missing) +
             "  if [ \"$3\" = --help ]; then exit 0; fi\n" +
             $"  cat '{root}/mapping-output.txt'; exit 0\n" +
@@ -384,13 +384,13 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
     [UnixFact]
     public void ShipsNoBuildIdKeyedOnlyByNativeSymbolsWithoutTheMappingCommand()
     {
-        // With a mapping, the ID needs jvm-mapping-symbols: the mapping must be found by it.
+        // With a mapping, the ID needs jvm-mappings: the mapping must be found by it.
         var result = Publish(mappingCommand: false);
 
         Assert.Null(result.BuildId);
         Assert.Null(result.NdkArgs);
-        Assert.Contains("Android native symbols: skipped (no build ID shipped: the installed datadog-ci has no jvm-mapping-symbols command; upgrade it)", result.Output);
-        Assert.Contains("warning : Datadog: no Android native symbols uploaded: no build ID shipped: the installed datadog-ci has no jvm-mapping-symbols command; upgrade it.", result.Output);
+        Assert.Contains("Android native symbols: skipped (no build ID shipped: the installed datadog-ci has no jvm-mappings command; upgrade it)", result.Output);
+        Assert.Contains("warning : Datadog: no Android native symbols uploaded: no build ID shipped: the installed datadog-ci has no jvm-mappings command; upgrade it.", result.Output);
         Assert.Equal(Outcome.NoSymbolTable, result.Packaged("App"));
     }
 
