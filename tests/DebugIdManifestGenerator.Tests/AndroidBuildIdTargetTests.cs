@@ -96,6 +96,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
     /// <param name="packagedBuildId">What packaging puts in the packages; by default the generated ID.</param>
     /// <param name="packageWithoutBuildId">Whether packaging leaves the build ID out of the packages.</param>
     /// <param name="otherAppBuildId">If set, another app's APK, with this build ID, sits in the publish folder.</param>
+    /// <param name="otherAppBuiltBuildId">If set, another app's APK, with this build ID, sits in the build folder too, as when both apps share their folders.</param>
     /// <param name="fakeR8">Whether a stand-in for R8 writes the mapping file, skipped like R8 while its stamp in obj/ is up to date.</param>
     /// <param name="runPublish">Whether a stand-in for Publish runs, and with it what's hooked after it.</param>
     /// <param name="failBeforePackaging">Whether the build fails after the build ID is decided, before packaging.</param>
@@ -122,6 +123,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         bool publishCopiesPackage = true,
         string? stalePublishedBuildId = null,
         string? otherAppBuildId = null,
+        string? otherAppBuiltBuildId = null,
         bool failOnError = false,
         bool fakeR8 = false,
         bool runPublish = false,
@@ -163,6 +165,10 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         if (otherAppBuildId != null)
         {
             WritePackage(root, Path.Combine(publish, "com.other.app-Signed.apk"), "assets/datadog.buildId", otherAppBuildId);
+        }
+        if (otherAppBuiltBuildId != null)
+        {
+            WritePackage(root, Path.Combine(bin, "com.other.app-Signed.apk"), "assets/datadog.buildId", otherAppBuiltBuildId);
         }
 
         var fakeBin = Directory.CreateDirectory(Path.Combine(root, "fakebin")).FullName;
@@ -540,6 +546,20 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         Assert.Matches(Uuid, result.GeneratedBuildId!);
         Assert.DoesNotContain("Android build ID: FAILED", result.Output);
         Assert.DoesNotContain("symbol uploads FAILED", result.Output);
+    }
+
+    // When another app shares the build and publish folders, and its build output is newer than
+    // what it published, only this app's packages are copied again: the other app's published
+    // package must stay as it published it.
+    [UnixFact]
+    public void LeavesAnotherAppsPublishedPackageAloneInSharedFolders()
+    {
+        const string otherAppNewerBuildId = "66666666-7777-8888-9999-000000000000";
+        var result = Publish(otherAppBuildId: OtherBuildId, otherAppBuiltBuildId: otherAppNewerBuildId);
+
+        Assert.Equal(OtherBuildId, ReadPackagedId(Path.Combine(result.Root, "publish", "com.other.app-Signed.apk"), "assets/datadog.buildId"));
+        Assert.Equal(result.GeneratedBuildId, ReadPackagedId(Path.Combine(result.Root, "publish", result.PackageName + "-Signed.apk"), "assets/datadog.buildId"));
+        Assert.DoesNotContain("Android build ID: FAILED", result.Output);
     }
 
     [UnixTheory]
