@@ -150,23 +150,29 @@
 
     <WriteLinesToFile File="$(_DdPublishedBuildIdFile)" Lines="$(_DdAndroidBuildId)" Overwrite="true" Condition="'$(_DdAndroidBuildIdShipped)' == 'true'" />
 
+    <!-- The app's own package, named like the Android SDK names it (_AndroidPackage: the
+         ApplicationId, or the manifest's package): other apps' packages may sit in the same
+         folders. Per-ABI APKs (AndroidCreatePackagePerAbi) all carry the same assets. -->
+    <PropertyGroup>
+      <_DdPackageName>$(_AndroidPackage)</_DdPackageName>
+      <_DdPackageName Condition="'$(_DdPackageName)' == ''">$(ApplicationId)</_DdPackageName>
+    </PropertyGroup>
+
     <!-- Publishing copies the packages from the build output only when their size or timestamp
          changed. Android gives packages a fixed timestamp, and an app whose only change is its
          new build ID keeps the same size, so the package from an earlier publish, with an earlier
          ID, would be left in place (next to a fresh AAB). Copy them again so every published
-         package carries this build's ID. -->
+         package carries this build's ID. Only this app's packages: <name> and <name>-…, as an
+         Android package name can't contain '-', so another app's packages can't match. -->
     <ItemGroup>
       <_DdPublishedPackage Include="$(PublishDir)*.apk;$(PublishDir)*.aab" />
-      <_DdBuiltPackage Include="@(_DdPublishedPackage->'$(OutputPath)%(Filename)%(Extension)')" Condition="Exists('$(OutputPath)%(Filename)%(Extension)')" />
+      <_DdAppPublishedPackage Include="@(_DdPublishedPackage)"
+                              Condition="'$(_DdPackageName)' != '' AND ('%(Filename)' == '$(_DdPackageName)' OR $([System.String]::Copy('%(Filename)').StartsWith('$(_DdPackageName)-')))" />
+      <_DdBuiltPackage Include="@(_DdAppPublishedPackage->'$(OutputPath)%(Filename)%(Extension)')" Condition="Exists('$(OutputPath)%(Filename)%(Extension)')" />
     </ItemGroup>
     <Copy SourceFiles="@(_DdBuiltPackage)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="false" ContinueOnError="true" />
 
-    <!-- The app's own package, named like the Android SDK names it (_AndroidPackage: the
-         ApplicationId, or the manifest's package): other apps' packages may sit in the same
-         folder. Per-ABI APKs (AndroidCreatePackagePerAbi) all carry the same assets. -->
     <PropertyGroup>
-      <_DdPackageName>$(_AndroidPackage)</_DdPackageName>
-      <_DdPackageName Condition="'$(_DdPackageName)' == ''">$(ApplicationId)</_DdPackageName>
       <_DdPackagedApp Condition="'$(_DdPackageName)' != '' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.apk')">$(PublishDir)$(_DdPackageName)-Signed.apk</_DdPackagedApp>
       <_DdPackagedApp Condition="'$(_DdPackagedApp)' == '' AND '$(_DdPackageName)' != '' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.aab')">$(PublishDir)$(_DdPackageName)-Signed.aab</_DdPackagedApp>
     </PropertyGroup>
