@@ -126,11 +126,12 @@ if [ "$RUN_MAUI" = true ]; then
         log_error "C# tests failed"
     fi
 
-    # tests/DebugIdManifestGenerator.Tests holds two kinds of tests:
+    # tests/DebugIdManifestGenerator.Tests holds three kinds of tests:
     # - tests of the DebugIdManifestGenerator tool, which Datadog.Maui.targets runs with
     #   `dotnet exec` while the customer's app is being built;
     # - SymbolUploadTargetTests, which run the symbol upload targets of Datadog.Maui.targets
-    #   (dSYM, mapping and Portable PDB uploads) against a fake datadog-ci.
+    #   (dSYM, mapping and Portable PDB uploads) against a fake datadog-ci;
+    # - BuildPropsTests, which evaluate the build defaults set by Datadog.Maui.props.
     # The tool targets net9.0 only, since it must run whatever the app's own TFM is, and so
     # does this test project. It isn't part of the net9/net10 matrix above and needs its own
     # dotnet test invocation.
