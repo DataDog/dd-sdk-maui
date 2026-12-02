@@ -96,6 +96,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
     /// <param name="packagedBuildId">What packaging puts in the packages; by default the generated ID.</param>
     /// <param name="packageWithoutBuildId">Whether packaging leaves the build ID out of the packages.</param>
     /// <param name="otherAppBuildId">If set, another app's APK, with this build ID, sits in the publish folder.</param>
+    /// <param name="staleBuiltApkBuildId">If set, an APK from an earlier build, with this build ID, sits in the build folder, as when this build produces no APK.</param>
     /// <param name="otherAppBuiltBuildId">If set, another app's APK, with this build ID, sits in the build folder too, as when both apps share their folders.</param>
     /// <param name="fakeR8">Whether a stand-in for R8 writes the mapping file, skipped like R8 while its stamp in obj/ is up to date.</param>
     /// <param name="runPublish">Whether a stand-in for Publish runs, and with it what's hooked after it.</param>
@@ -124,6 +125,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         string? stalePublishedBuildId = null,
         string? otherAppBuildId = null,
         string? otherAppBuiltBuildId = null,
+        string? staleBuiltApkBuildId = null,
         bool failOnError = false,
         bool fakeR8 = false,
         bool runPublish = false,
@@ -165,6 +167,10 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         if (otherAppBuildId != null)
         {
             WritePackage(root, Path.Combine(publish, "com.other.app-Signed.apk"), "assets/datadog.buildId", otherAppBuildId);
+        }
+        if (staleBuiltApkBuildId != null)
+        {
+            WritePackage(root, Path.Combine(bin, packageName + "-Signed.apk"), "assets/datadog.buildId", staleBuiltApkBuildId);
         }
         if (otherAppBuiltBuildId != null)
         {
@@ -241,6 +247,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
                 <UseMonoRuntime>{useMonoRuntime}</UseMonoRuntime>
                 <AndroidLinkTool>{linkTool}</AndroidLinkTool>
                 <AndroidCreateProguardMappingFile>{(createMappingFile ? "True" : "False")}</AndroidCreateProguardMappingFile>
+                <AndroidPackageFormats>{string.Join(";", formats)}</AndroidPackageFormats>
                 {(customMappingFile != null ? $"<AndroidProguardMappingFile>{customMappingFile}</AndroidProguardMappingFile>" : "")}
               </PropertyGroup>
               <Import Project="{TargetsFile}" />
@@ -559,6 +566,22 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
 
         Assert.Equal(OtherBuildId, ReadPackagedId(Path.Combine(result.Root, "publish", "com.other.app-Signed.apk"), "assets/datadog.buildId"));
         Assert.Equal(result.GeneratedBuildId, ReadPackagedId(Path.Combine(result.Root, "publish", result.PackageName + "-Signed.apk"), "assets/datadog.buildId"));
+        Assert.DoesNotContain("Android build ID: FAILED", result.Output);
+    }
+
+    // A publish that produces only an AAB, with an APK from an earlier publish still in the build
+    // and publish folders, with an earlier ID: .NET deletes it on a re-publish, unless it lost its
+    // record of what that publish wrote (the obj folder deleted). The check reads the AAB this
+    // publish produced, and the old APK isn't copied again.
+    [UnixFact]
+    public void ChecksTheAabWhenThePublishProducesNoApk()
+    {
+        const string olderBuiltBuildId = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+        var result = Publish(formats: ["aab"], stalePublishedBuildId: OtherBuildId, staleBuiltApkBuildId: olderBuiltBuildId);
+
+        Assert.Matches(Uuid, result.GeneratedBuildId!);
+        Assert.Equal(result.GeneratedBuildId, ReadPackagedId(Path.Combine(result.Root, "publish", "com.example.app-Signed.aab"), "base/assets/datadog.buildId"));
+        Assert.Equal(OtherBuildId, ReadPackagedId(Path.Combine(result.Root, "publish", "com.example.app-Signed.apk"), "assets/datadog.buildId"));
         Assert.DoesNotContain("Android build ID: FAILED", result.Output);
     }
 

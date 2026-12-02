@@ -158,25 +158,42 @@
       <_DdPackageName Condition="'$(_DdPackageName)' == ''">$(ApplicationId)</_DdPackageName>
     </PropertyGroup>
 
+    <!-- The package formats this publish produces, read as Android's publish reads them
+         (_CalculateAndroidFilesToPublish). A package of another format can still be in the
+         publish folder, from an earlier publish, when .NET lost its record of what that publish
+         wrote (the obj folder deleted, for example). If neither property names a format, as no
+         Android build leaves them, both formats are taken. -->
+    <PropertyGroup>
+      <_DdPackageFormats>$([System.String]::Copy(';$(AndroidPackageFormat);$(AndroidPackageFormats);').ToLowerInvariant().Replace(' ', ''))</_DdPackageFormats>
+      <_DdFormatsHaveApk>$(_DdPackageFormats.Contains(';apk;'))</_DdFormatsHaveApk>
+      <_DdFormatsHaveAab>$(_DdPackageFormats.Contains(';aab;'))</_DdFormatsHaveAab>
+      <_DdPublishesApk Condition="'$(_DdFormatsHaveApk)' == 'true' OR '$(_DdFormatsHaveAab)' != 'true'">true</_DdPublishesApk>
+      <_DdPublishesAab Condition="'$(_DdFormatsHaveAab)' == 'true' OR '$(_DdFormatsHaveApk)' != 'true'">true</_DdPublishesAab>
+    </PropertyGroup>
+
     <!-- Publishing copies the packages from the build output only when their size or timestamp
          changed. Android gives packages a fixed timestamp, and an app whose only change is its
          new build ID keeps the same size, so the package from an earlier publish, with an earlier
          ID, would be left in place (next to a fresh AAB). Copy them again so every published
-         package carries this build's ID. Only this app's packages: <name> and <name>-…, as an
-         Android package name can't contain '-', so another app's packages can't match. -->
+         package carries this build's ID. Only this app's packages, of the formats this publish
+         produces: <name> and <name>-…, as an Android package name can't contain '-', so another
+         app's packages can't match. -->
     <ItemGroup>
-      <_DdPublishedPackage Include="$(PublishDir)*.apk;$(PublishDir)*.aab" />
+      <_DdPublishedPackage Include="$(PublishDir)*.apk" Condition="'$(_DdPublishesApk)' == 'true'" />
+      <_DdPublishedPackage Include="$(PublishDir)*.aab" Condition="'$(_DdPublishesAab)' == 'true'" />
       <_DdAppPublishedPackage Include="@(_DdPublishedPackage)"
                               Condition="'$(_DdPackageName)' != '' AND ('%(Filename)' == '$(_DdPackageName)' OR $([System.String]::Copy('%(Filename)').StartsWith('$(_DdPackageName)-')))" />
       <_DdBuiltPackage Include="@(_DdAppPublishedPackage->'$(OutputPath)%(Filename)%(Extension)')" Condition="Exists('$(OutputPath)%(Filename)%(Extension)')" />
     </ItemGroup>
     <Copy SourceFiles="@(_DdBuiltPackage)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="false" ContinueOnError="true" />
 
-    <PropertyGroup>
-      <_DdPackagedApp Condition="'$(_DdPackageName)' != '' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.apk')">$(PublishDir)$(_DdPackageName)-Signed.apk</_DdPackagedApp>
-      <_DdPackagedApp Condition="'$(_DdPackagedApp)' == '' AND '$(_DdPackageName)' != '' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.aab')">$(PublishDir)$(_DdPackageName)-Signed.aab</_DdPackagedApp>
+    <!-- The package to check, of a format this publish produces: the APK, else the AAB, else a
+         per-ABI APK (AndroidCreatePackagePerAbi). -->
+    <PropertyGroup Condition="'$(_DdPackageName)' != ''">
+      <_DdPackagedApp Condition="'$(_DdPublishesApk)' == 'true' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.apk')">$(PublishDir)$(_DdPackageName)-Signed.apk</_DdPackagedApp>
+      <_DdPackagedApp Condition="'$(_DdPackagedApp)' == '' AND '$(_DdPublishesAab)' == 'true' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.aab')">$(PublishDir)$(_DdPackageName)-Signed.aab</_DdPackagedApp>
     </PropertyGroup>
-    <ItemGroup Condition="'$(_DdPackagedApp)' == '' AND '$(_DdPackageName)' != ''">
+    <ItemGroup Condition="'$(_DdPackagedApp)' == '' AND '$(_DdPackageName)' != '' AND '$(_DdPublishesApk)' == 'true'">
       <_DdPerAbiPackage Include="$(PublishDir)$(_DdPackageName)-*-Signed.apk" />
     </ItemGroup>
     <PropertyGroup Condition="'$(_DdPackagedApp)' == '' AND '@(_DdPerAbiPackage)' != ''">
