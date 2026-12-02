@@ -34,8 +34,11 @@
     <PackageTags>datadog;maui;logging;monitoring;rum;apm;ios;android</PackageTags>
   </PropertyGroup>
 
-  <!-- Pack the .targets files into the NuGet package so consuming apps get them automatically -->
+  <!-- Pack the .props and .targets files into the NuGet package so consuming apps get them automatically -->
   <ItemGroup>
+    <None Include="build\Datadog.Maui.props"
+          Pack="true"
+          PackagePath="buildTransitive\Datadog.Maui.props" />
     <None Include="build\Datadog.Maui.targets"
           Pack="true"
           PackagePath="buildTransitive\Datadog.Maui.targets" />
