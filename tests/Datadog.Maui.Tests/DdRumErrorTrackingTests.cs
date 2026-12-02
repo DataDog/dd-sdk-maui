@@ -4,6 +4,8 @@
  * Copyright 2026-Present Datadog, Inc.
  */
 
+using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -407,8 +409,10 @@ public class DdRumErrorTrackingTests : IDisposable
         AssertSdkFramesPointToManagedLines(result, lines);
     }
 
+    // The backend tells the managed lines from the Java ones by their sdk_frames entries, so every
+    // frame line keeps one. When its metadata can't be read, the entry has only the line index.
     [Fact]
-    public void BuildStackTrace_MetadataExtractionFailurePreservesRenderedManagedLines()
+    public void BuildStackTrace_MetadataExtractionFailureKeepsAnIndexOnlyEntryPerManagedLine()
     {
         var exception = CatchException(() => throw new InvalidOperationException("boom"));
 
@@ -417,8 +421,87 @@ public class DdRumErrorTrackingTests : IDisposable
             javaStackTrace: null,
             (_, _, _) => throw new InvalidOperationException("metadata unavailable"));
 
-        Assert.Contains(result.Text.Split('\n'), line => line.StartsWith("   at ", StringComparison.Ordinal));
-        Assert.Empty(result.SdkFrames);
+        var lines = result.Text.Split('\n');
+        Assert.NotEmpty(FrameLineIndexes(lines));
+        Assert.Equal(FrameLineIndexes(lines), result.SdkFrames.Select(frame => Assert.IsType<int>(frame["line_index"])));
+        Assert.All(result.SdkFrames, frame => Assert.Equal(["line_index"], frame.Keys));
+    }
+
+    [Fact]
+    public void BuildStackTrace_NoEntryFromTheFactoryKeepsAnIndexOnlyEntry()
+    {
+        var exception = CatchException(() => throw new InvalidOperationException("boom"));
+
+        var result = DdRumErrorTracking.BuildStackTrace(exception, javaStackTrace: null, (_, _, _) => null!);
+
+        var lines = result.Text.Split('\n');
+        Assert.Equal(FrameLineIndexes(lines), result.SdkFrames.Select(frame => Assert.IsType<int>(frame["line_index"])));
+        Assert.All(result.SdkFrames, frame => Assert.Equal(["line_index"], frame.Keys));
+    }
+
+    [Fact]
+    public void BuildStackTrace_UnknownMethodGetsAnIndexOnlyEntry()
+    {
+        var known = typeof(DdRumErrorTrackingTests).GetMethod(nameof(ThrowFirstAggregateInner), BindingFlags.NonPublic | BindingFlags.Static)!;
+        var stackTrace = new StackTrace(new StackFrame[] { new FixedMethodFrame(known), new NullMethodFrame(), new ThrowingGetMethodFrame() });
+
+        var result = DdRumErrorTracking.BuildStackTrace(new InvalidOperationException("boom"), javaStackTrace: null, stackTrace);
+
+        var lines = result.Text.Split('\n');
+        Assert.Equal("   at <unknown>", lines[2]);
+        Assert.Equal("   at <unknown>", lines[3]);
+        Assert.Equal(3, result.SdkFrames.Count);
+        Assert.Equal(1, result.SdkFrames[0]["line_index"]);
+        Assert.Contains("method_token", result.SdkFrames[0].Keys);
+        Assert.Equal(new Dictionary<string, object> { ["line_index"] = 2 }, result.SdkFrames[1]);
+        Assert.Equal(new Dictionary<string, object> { ["line_index"] = 3 }, result.SdkFrames[2]);
+    }
+
+    // On CoreCLR, a dynamic method (a compiled expression, Reflection.Emit) has no metadata token.
+    [Fact]
+    public void BuildStackTrace_MethodWithoutAMetadataTokenGetsAnIndexOnlyEntry()
+    {
+        var stackTrace = new StackTrace(new StackFrame[] { new FixedMethodFrame(new FakeMethod(throwOnParameters: false, throwOnToken: true)) });
+
+        var result = DdRumErrorTracking.BuildStackTrace(new InvalidOperationException("boom"), javaStackTrace: null, stackTrace);
+
+        var lines = result.Text.Split('\n');
+        Assert.StartsWith("   at Datadog.Maui.Tests.DdRumErrorTrackingTests.Fake(", lines[1]);
+        Assert.Equal(new Dictionary<string, object> { ["line_index"] = 1 }, Assert.Single(result.SdkFrames));
+    }
+
+    // A known method whose line can't be formatted is shown as unknown, but its metadata is still
+    // valid: it keeps its full entry.
+    [Fact]
+    public void BuildStackTrace_KnownMethodThatCannotBeFormattedKeepsItsFullEntry()
+    {
+        var stackTrace = new StackTrace(new StackFrame[] { new FixedMethodFrame(new FakeMethod(throwOnParameters: true, throwOnToken: false)) });
+
+        var result = DdRumErrorTracking.BuildStackTrace(new InvalidOperationException("boom"), javaStackTrace: null, stackTrace);
+
+        Assert.Equal("   at <unknown>", result.Text.Split('\n')[1]);
+        var entry = Assert.Single(result.SdkFrames);
+        Assert.Equal(1, entry["line_index"]);
+        Assert.Equal(FakeMethod.Token, entry["method_token"]);
+        Assert.Equal(FixedMethodFrame.ILOffset, entry["il_offset"]);
+    }
+
+    // Only frame lines get an entry: not the exception headers, the inner exception markers or the
+    // Java lines that follow, which the backend reads as Java.
+    [Fact]
+    public void BuildStackTrace_EveryManagedFrameLineHasExactlyOneEntry()
+    {
+        var first = CatchException(ThrowFirstAggregateInner);
+        var exception = CatchException(() => throw new AggregateException("aggregate failure", first, new InvalidOperationException("never thrown")));
+        string[] javaStackTrace = ["java.lang.IllegalStateException: Java failure", "\tat com.example.Foo.bar(Foo.java:12)"];
+
+        var result = DdRumErrorTracking.BuildStackTrace(exception, javaStackTrace);
+
+        var lines = result.Text.Split('\n');
+        var managedFrameLines = FrameLineIndexes(lines);
+        Assert.NotEmpty(managedFrameLines);
+        Assert.Equal(managedFrameLines, result.SdkFrames.Select(frame => Assert.IsType<int>(frame["line_index"])));
+        Assert.True(managedFrameLines.Max() < Array.IndexOf(lines, javaStackTrace[0]));
     }
 
     [Fact]
@@ -617,6 +700,75 @@ public class DdRumErrorTrackingTests : IDisposable
             Assert.IsType<int>(frame["method_token"]);
             Assert.IsType<int>(frame["il_offset"]);
         });
+    }
+
+    // The indexes of the lines the SDK writes for managed frames.
+    private static int[] FrameLineIndexes(string[] lines) =>
+        Enumerable.Range(0, lines.Length).Where(i => lines[i].StartsWith("   at ", StringComparison.Ordinal)).ToArray();
+
+    private sealed class NullMethodFrame : StackFrame
+    {
+        public NullMethodFrame() : base(0, false) { }
+
+        public override MethodBase? GetMethod() => null;
+    }
+
+    private sealed class ThrowingGetMethodFrame : StackFrame
+    {
+        public ThrowingGetMethodFrame() : base(0, false) { }
+
+        public override MethodBase? GetMethod() => throw new InvalidOperationException("GetMethod failed");
+    }
+
+    private sealed class FixedMethodFrame : StackFrame
+    {
+        public const int ILOffset = 3;
+        private readonly MethodBase method;
+
+        public FixedMethodFrame(MethodBase method) : base(0, false) => this.method = method;
+
+        public override MethodBase? GetMethod() => method;
+
+        public override int GetILOffset() => ILOffset;
+    }
+
+    // A method whose parameters or metadata token can't be read.
+    private sealed class FakeMethod : MethodInfo
+    {
+        public const int Token = 0x06000042;
+        private readonly bool throwOnParameters;
+        private readonly bool throwOnToken;
+
+        public FakeMethod(bool throwOnParameters, bool throwOnToken)
+        {
+            this.throwOnParameters = throwOnParameters;
+            this.throwOnToken = throwOnToken;
+        }
+
+        public override string Name => "Fake";
+        public override Type? DeclaringType => typeof(DdRumErrorTrackingTests);
+        public override Type? ReflectedType => typeof(DdRumErrorTrackingTests);
+        public override MethodAttributes Attributes => MethodAttributes.Private | MethodAttributes.Static;
+        public override RuntimeMethodHandle MethodHandle => throw new NotSupportedException();
+        public override ICustomAttributeProvider ReturnTypeCustomAttributes => throw new NotSupportedException();
+        public override int MetadataToken => throwOnToken ? throw new InvalidOperationException("no metadata token") : Token;
+        public override Module Module => typeof(DdRumErrorTrackingTests).Module;
+
+        public override MethodInfo GetBaseDefinition() => this;
+
+        public override object[] GetCustomAttributes(bool inherit) => [];
+
+        public override object[] GetCustomAttributes(Type attributeType, bool inherit) => [];
+
+        public override bool IsDefined(Type attributeType, bool inherit) => false;
+
+        public override MethodImplAttributes GetMethodImplementationFlags() => MethodImplAttributes.IL;
+
+        public override ParameterInfo[] GetParameters() =>
+            throwOnParameters ? throw new TypeLoadException("parameter type unavailable") : [];
+
+        public override object? Invoke(object? obj, BindingFlags invokeAttr, Binder? binder, object?[]? parameters, CultureInfo? culture) =>
+            throw new NotSupportedException();
     }
 
     // Same shape as Android.Runtime.JavaProxyThrowable: the C# exception sits in its own public
