@@ -185,8 +185,7 @@ If the upload itself failed (the summary shows `Android native symbols: FAILED (
 
 ```bash
 datadog-ci ndk-symbols upload obj/Release/net10.0-android/dd_ndk_upload \
-  --build-id "$(cat bin/Release/net10.0-android/publish/datadog.buildId)" \
-  --service-name <service> --version <version>
+  --build-id-file bin/Release/net10.0-android/publish/datadog.buildId
 ```
 
 With `-r <rid>`, both folders are under `<rid>/` (e.g. `obj/Release/net10.0-android/android-arm64/dd_ndk_upload`). When a check failed instead, nothing is staged: there's nothing valid to upload for that build.

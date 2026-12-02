@@ -324,7 +324,6 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         {
             "ndk-symbols", "upload", "obj/dd_ndk_upload/",
             "--build-id", result.BuildId!,
-            "--service-name", "App", "--version", "1.0.0",
         }, result.NdkArgs);
         Assert.Contains("the mapping file and the native symbols will be uploaded keyed by it.", result.Output);
         Assert.Contains("Android native symbols: uploaded (2 of 2 libraries), keyed by build ID", result.Output);

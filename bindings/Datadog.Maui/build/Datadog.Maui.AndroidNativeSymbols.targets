@@ -348,7 +348,7 @@
     <PropertyGroup>
       <_DdNdkUploadArgument>$(_DdNdkUploadDirectory.Replace('\', '/'))</_DdNdkUploadArgument>
     </PropertyGroup>
-    <Exec Command="datadog-ci ndk-symbols upload &quot;$(_DdNdkUploadArgument)&quot; --build-id &quot;$(_DdAndroidBuildId)&quot; --service-name &quot;$(DatadogServiceName)&quot; --version &quot;$(ApplicationDisplayVersion)&quot;"
+    <Exec Command="datadog-ci ndk-symbols upload &quot;$(_DdNdkUploadArgument)&quot; --build-id &quot;$(_DdAndroidBuildId)&quot;"
           Condition="'$(_DdNativeSymbolsCheckPassed)' == 'true'"
           EnvironmentVariables="$(_DdUploadEnv)"
           ConsoleToMSBuild="true"
