@@ -148,12 +148,12 @@ The build ID is only shipped when the mapping upload with that same ID will run:
 - it's a `dotnet publish` (not a `dotnet build` or an IDE deploy) of a build that embeds its assemblies in the package, as Release builds do, with `DatadogUploadSymbols=true` and an API key set;
 - the app uses the Mono runtime, the default (with CoreCLR or NativeAOT, no build ID ships);
 - R8 produces a mapping file (see above);
-- the installed `datadog-ci` has the `jvm-mapping-symbols upload` command. Upgrade `datadog-ci` to a version that has it; with an older one, the build says so, ships no build ID, and uploads the mapping file by service and version as before.
+- the installed `datadog-ci` has the `jvm-mappings upload` command. Upgrade `datadog-ci` to a version that has it; with an older one, the build says so, ships no build ID, and uploads the mapping file by service and version as before.
 
 The build summary shows the build ID (`Android build ID: …`). A copy is kept next to the published app, as `datadog.buildId` in the publish folder. If a mapping upload failed, upload it again with that copy and the mapping file published next to it (later builds rewrite the one in `bin/Release/net10.0-android/`), from the project folder:
 
 ```bash
-datadog-ci jvm-mapping-symbols upload bin/Release/net10.0-android/publish/mapping.txt \
+datadog-ci jvm-mappings upload bin/Release/net10.0-android/publish/mapping.txt \
   --build-id-file bin/Release/net10.0-android/publish/datadog.buildId \
   --service-name <service> --version <version>
 ```
@@ -182,7 +182,7 @@ The targets file defines four MSBuild targets that run after `dotnet publish`:
 
 2. **`DatadogUploadDsym`** (iOS) — Locates the app's `.dSYM` bundle next to the `.app` in the publish output and uploads it via `datadog-ci dsyms upload`. Note: this uploads only the app's dSYM. The `DatadogWrapper.framework` dSYM is uploaded separately during SDK release (see above).
 
-3. **`DatadogUploadMapping`** (Android) — Locates `mapping.txt` in the build output and uploads it. When the app ships a build ID (see [Android: build ID](#android-build-id)), it uploads the mapping keyed by it via `datadog-ci jvm-mapping-symbols upload`, and checks that the published APK (or AAB) carries that ID. Otherwise it uploads it by service and version via `datadog-ci flutter-symbols upload --android-mapping`. Both send an empty variant, as MAUI apps don't set one.
+3. **`DatadogUploadMapping`** (Android) — Locates `mapping.txt` in the build output and uploads it. When the app ships a build ID (see [Android: build ID](#android-build-id)), it uploads the mapping keyed by it via `datadog-ci jvm-mappings upload`, and checks that the published APK (or AAB) carries that ID. Otherwise it uploads it by service and version via `datadog-ci flutter-symbols upload --android-mapping`. Both send an empty variant, as MAUI apps don't set one.
 
 4. **`DatadogUploadPortablePdb`** (iOS + Android) — Uploads first-party Portable PDBs via `datadog-ci ppdb-symbols upload`, correlated by the build-time debug ID manifest (`dd_debug_ids.json`) generated alongside the build. For each first-party assembly (the ones whose PDB lands in the build output directory), it uploads the PDB that matches the assembly the app actually ships, staged in `obj/…/dd_ppdb_upload/`. On iOS device builds the linker rewrites the app's assembly and writes a new matching PDB under `obj/…/linked/`; the copy in the build output directory describes the pre-link assembly and would resolve frames to the wrong lines, so it is not uploaded there.
 
@@ -237,7 +237,7 @@ dSYMs are only generated for device builds (`-r ios-arm64`). Simulator builds (`
 **"Skipping mapping upload — mapping.txt not found"**
 Ensure R8 is enabled in your `.csproj` with `<AndroidLinkTool>r8</AndroidLinkTool>` and `<AndroidCreateProguardMappingFile>true</AndroidCreateProguardMappingFile>`.
 
-**"not shipping an Android build ID (the installed datadog-ci has no jvm-mapping-symbols command; upgrade it)"**
+**"not shipping an Android build ID (the installed datadog-ci has no jvm-mappings command; upgrade it)"**
 Upgrade `datadog-ci` (`npm install -g @datadog/datadog-ci`). Until then, the mapping file is uploaded by service and version.
 
 **"Android mapping: FAILED (this build didn't decide the app's build ID (no build ran); …)"**

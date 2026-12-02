@@ -87,7 +87,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
     }
 
     /// <param name="publishing">Whether `_IsPublishing` is set, as `dotnet publish` does.</param>
-    /// <param name="hasMappingCommand">Whether the fake datadog-ci has `jvm-mapping-symbols`.</param>
+    /// <param name="hasMappingCommand">Whether the fake datadog-ci has `jvm-mappings`.</param>
     /// <param name="cliInstalled">Whether datadog-ci is on PATH at all.</param>
     /// <param name="applicationId">The app's ApplicationId, which names its packages; null leaves it unset.</param>
     /// <param name="androidPackage">The package name the Android SDK resolved (from the manifest), which then names the packages instead.</param>
@@ -179,7 +179,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
             File.WriteAllText(fakeCli,
                 "#!/bin/sh\n" +
                 "if [ \"$1\" = version ]; then echo v0.0.0; exit 0; fi\n" +
-                "if [ \"$1\" = jvm-mapping-symbols ]; then\n" +
+                "if [ \"$1\" = jvm-mappings ]; then\n" +
                 (hasMappingCommand ? "" : "  echo 'Unknown Syntax Error: Command not found'; exit 1\n") +
                 "  if [ \"$3\" = --help ]; then exit 0; fi\n" +
                 $"  printf '%s\\n' \"$@\" > '{jvmArgsFile}'\n" +
@@ -317,7 +317,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
         Assert.Equal(result.GeneratedBuildId, result.PublishedBuildId);
         Assert.Equal(new[]
         {
-            "jvm-mapping-symbols", "upload", "bin/mapping.txt",
+            "jvm-mappings", "upload", "bin/mapping.txt",
             "--build-id", result.GeneratedBuildId!,
             "--service-name", "App", "--version", "1.0.0",
         }, result.JvmArgs);
@@ -343,7 +343,7 @@ public sealed class AndroidBuildIdTargetTests : IDisposable
     [InlineData("noMappingFile", "R8 doesn't produce a mapping file")]
     [InlineData("notEmbedded", "the app doesn't embed its assemblies")]
     [InlineData("noApiKey", "DATADOG_API_KEY is not set")]
-    [InlineData("oldCli", "the installed datadog-ci has no jvm-mapping-symbols command; upgrade it")]
+    [InlineData("oldCli", "the installed datadog-ci has no jvm-mappings command; upgrade it")]
     [InlineData("noCli", "datadog-ci is not installed")]
     public void ShipsNoBuildIdWhenTheMappingCannotBeUploadedWithIt(string scenario, string reason)
     {

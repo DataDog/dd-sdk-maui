@@ -263,11 +263,11 @@
            "Some symbol files have been skipped."                 skipped
            "Some symbol files may not been uploaded correctly."   the upload failed after retries
            "No actions were taken. …"                             nothing was uploaded
-         With a build ID, `jvm-mapping-symbols upload` sends it with an empty variant: MAUI apps
+         With a build ID, `jvm-mappings upload` sends it with an empty variant: MAUI apps
          don't set one.
          Without one, an empty flavor option makes flutter-symbols send the same empty variant as
          the app's events, instead of its default "release", which the backend would never match. -->
-    <Exec Command="datadog-ci jvm-mapping-symbols upload &quot;$(_DdMappingPath)&quot; --build-id &quot;$(_DdAndroidBuildId)&quot; --service-name &quot;$(DatadogServiceName)&quot; --version &quot;$(ApplicationDisplayVersion)&quot;"
+    <Exec Command="datadog-ci jvm-mappings upload &quot;$(_DdMappingPath)&quot; --build-id &quot;$(_DdAndroidBuildId)&quot; --service-name &quot;$(DatadogServiceName)&quot; --version &quot;$(ApplicationDisplayVersion)&quot;"
           Condition="'$(_DdMappingCanUpload)' == 'true' AND Exists('$(_DdMappingPath)') AND '$(_DdMappingByBuildId)' == 'true'"
           EnvironmentVariables="$(_DdUploadEnv)"
           ConsoleToMSBuild="true"

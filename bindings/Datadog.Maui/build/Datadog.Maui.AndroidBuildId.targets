@@ -12,7 +12,7 @@
     - the app uses the Mono runtime (with CoreCLR or NativeAOT, a plain build can't be told
       from a publish);
     - R8 produces a mapping file (AndroidLinkTool=r8, AndroidCreateProguardMappingFile not false);
-    - an API key is set, and the installed datadog-ci has the `jvm-mapping-symbols` command
+    - an API key is set, and the installed datadog-ci has the `jvm-mappings` command
       (checked by running it, not by its version, so local and pre-release builds work too).
 
   Otherwise no ID ships, and the mapping is uploaded as before, by service and version.
@@ -50,7 +50,7 @@
     </PropertyGroup>
 
     <!-- The installed datadog-ci must have the command the mapping upload uses. -->
-    <Exec Command="datadog-ci jvm-mapping-symbols upload --help"
+    <Exec Command="datadog-ci jvm-mappings upload --help"
           Condition="'$(_DdBuildIdSkipReason)' == ''"
           IgnoreExitCode="true"
           IgnoreStandardErrorWarningFormat="true"
@@ -67,7 +67,7 @@
       <Output TaskParameter="ExitCode" PropertyName="_DdCliVersionExitCode" />
     </Exec>
     <PropertyGroup Condition="'$(_DdBuildIdSkipReason)' == '' AND '$(_DdMappingCommandExitCode)' != '0'">
-      <_DdBuildIdSkipReason Condition="'$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no jvm-mapping-symbols command; upgrade it</_DdBuildIdSkipReason>
+      <_DdBuildIdSkipReason Condition="'$(_DdCliVersionExitCode)' == '0'">the installed datadog-ci has no jvm-mappings command; upgrade it</_DdBuildIdSkipReason>
       <_DdBuildIdSkipReason Condition="'$(_DdCliVersionExitCode)' != '0'">datadog-ci is not installed</_DdBuildIdSkipReason>
     </PropertyGroup>
 
@@ -140,7 +140,7 @@
        When it shipped none, the package must carry none: an ID left from an earlier build
        would keep the backend from finding the mapping uploaded by service and version.
        A copy of a shipped ID is kept next to the published app, so that a failed upload can be
-       redone later with `datadog-ci jvm-mapping-symbols upload`, passing it as the build ID file. -->
+       redone later with `datadog-ci jvm-mappings upload`, passing it as the build ID file. -->
   <Target Name="_DdCheckPackagedAndroidBuildId"
           DependsOnTargets="_DdAndroidBuildIdPaths"
           Condition="'$(_DdAndroidBuildIdShipped)' == 'true' OR ('$(_DdBuildIdSkipReason)' != '' AND '$(DatadogUploadSymbols)' == 'true' AND '$(_IsPublishing)' == 'true')">
