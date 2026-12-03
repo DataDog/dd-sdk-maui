@@ -263,7 +263,9 @@ namespace Datadog.Maui
         /// Renders the managed stack trace and builds sdk_frames in one pass. line_index is
         /// zero-based and addresses the final newline-delimited stack string. Because the
         /// text line and metadata entry are emitted together, a frame whose metadata can't
-        /// be read cannot shift the mapping for any later frame.
+        /// be read cannot shift the mapping for any later frame. Every frame line gets an
+        /// entry, with only its line_index when its method or metadata can't be read, so that
+        /// the backend can tell the managed lines from the Java ones that follow them.
         /// When <paramref name="stackTrace"/> is set, it replaces the outer exception's own
         /// frames (used for exceptions reported without being thrown); inner exceptions
         /// always render their own.
@@ -360,18 +362,27 @@ namespace Datadog.Maui
                 InternalLog.Log($"DdRumErrorTracking: Failed to render a managed frame: {frameEx.Message}", SdkVerbosity.DEBUG);
             }
 
+            // Every frame line gets an entry: the backend tells the managed lines from the Java
+            // ones by them. When the method is unknown or its metadata can't be read, the entry
+            // has only the line index; a partial entry would be symbolicated wrongly.
+            var lineIndex = lines.Count - 1;
+            Dictionary<string, object>? entry = null;
+            if (method != null)
+            {
+                try
+                {
+                    entry = sdkFrameFactory(frame, method, lineIndex);
+                }
+                catch (Exception frameEx)
+                {
+                    InternalLog.Log($"DdRumErrorTracking: Failed to build sdk_frames entry for a frame: {frameEx.Message}", SdkVerbosity.DEBUG);
+                }
+            }
+            sdkFrames.Add(entry ?? new Dictionary<string, object> { { "line_index", lineIndex } });
+
             if (method == null)
             {
                 return;
-            }
-
-            try
-            {
-                sdkFrames.Add(sdkFrameFactory(frame, method, lines.Count - 1));
-            }
-            catch (Exception frameEx)
-            {
-                InternalLog.Log($"DdRumErrorTracking: Failed to build sdk_frames entry for a frame: {frameEx.Message}", SdkVerbosity.DEBUG);
             }
 
             AppendRuntimeFrameMarkers(frame, lines);
