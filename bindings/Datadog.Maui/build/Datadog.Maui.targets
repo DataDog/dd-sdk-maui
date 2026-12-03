@@ -89,8 +89,7 @@
           BeforeTargets="DatadogUploadDsym;DatadogUploadMapping;DatadogUploadPortablePdb;DatadogUploadNdkSymbols;DatadogSymbolReport"
           Condition="'$(DatadogUploadSymbols)' == 'true'">
 
-    <!-- Check if datadog-ci is available (must be installed globally). Running it, rather than
-         looking it up with `which`, also works on Windows. -->
+    <!-- Check if datadog-ci is available by running it (must be installed globally) -->
     <Exec Command="datadog-ci version"
           IgnoreExitCode="true"
           IgnoreStandardErrorWarningFormat="true"
