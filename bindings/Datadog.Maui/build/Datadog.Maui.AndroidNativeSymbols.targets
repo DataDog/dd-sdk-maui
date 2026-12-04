@@ -36,6 +36,12 @@
   error: without llvm-strip the libraries can't be slimmed, and the build fails rather than ship
   them twice as big.
 
+  Apps installed from Google Play need one more setting, which the SDK doesn't apply: on
+  Android 6 and later, the APKs Play builds from the AAB usually keep the native libraries
+  uncompressed, and crash frames in them name the APK instead of the library. When the setting
+  applies and the build made an AAB, the build warns unless the AAB has uncompressNativeLibraries
+  turned off (the customer's AndroidBundleConfigurationFile); the upload goes on regardless.
+
   The AOT compilation runs once per ABI in an inner build of the project (separate MSBuild
   project instance); the outer build packages the app and uploads. The inner build puts the
   path of each full library on the item it hands back to the outer build (DatadogUnstripped
@@ -278,6 +284,33 @@
          that keeps the build ID from shipping (no jvm-mappings). -->
     <Warning Condition="'$(_DdNativeSymbolsOffReason)' != '' OR '$(_DdNativeSymbolsCliProblem)' != '' OR ('$(_DdAndroidBuildIdShipped)' != 'true' AND $(_DdBuildIdSkipReason.Contains('upgrade it')))"
              Text="Datadog: no Android native symbols uploaded: $(_DdNativeSymbolsSkipReason). Native crashes in C# code won't show C# methods and lines." />
+
+    <!-- Apps installed from Google Play: Play builds the APKs it installs from the AAB, and on
+         Android 6 and later usually leaves the native libraries uncompressed in them, so that
+         Android loads them from inside the APK. Crash frames in Mono's compiled C# libraries
+         loaded that way name the APK instead of the library, and can't be symbolicated. The
+         app's bundle configuration decides (uncompressNativeLibraries off: stored compressed,
+         extracted at install under their own names); the SDK leaves it to the customer, as it
+         makes the installed app bigger. Checked in the AAB this build made, whatever set it
+         there, and only warned about: the upload goes on (the APKs .NET builds store the
+         libraries compressed). Android builds an AAB only when AndroidPackageFormat is aab;
+         otherwise an AAB in the publish folder is an earlier build's, which publishing copies
+         again from the build output. Uses the package name of _DdCheckPackagedAndroidBuildId,
+         which ran (the build ID shipped). -->
+    <PropertyGroup>
+      <_DdNativeSymbolsAab Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(AndroidPackageFormat)' == 'aab' AND '$(_DdPackageName)' != '' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.aab')">$(PublishDir)$(_DdPackageName)-Signed.aab</_DdNativeSymbolsAab>
+    </PropertyGroup>
+    <Exec Command="dotnet exec &quot;$(_DdDebugIdManifestGeneratorDll)&quot; --check-bundle-config &quot;$(_DdNativeSymbolsAab)&quot;"
+          Condition="'$(_DdNativeSymbolsAab)' != ''"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="_DdBundleConfigCheckExitCode" />
+    </Exec>
+    <Warning Condition="'$(_DdBundleConfigCheckExitCode)' == '2'"
+             Text="Datadog: native crashes in C# code won't show C# methods and lines in apps installed from Google Play: the APKs Play builds from $(_DdNativeSymbolsAab) leave the native libraries uncompressed (on Android 6 and later), and Android loads them from inside the APK. Turn off uncompressNativeLibraries (&quot;enabled&quot;: false) in the app's bundle configuration (AndroidBundleConfigurationFile, see SYMBOLS.md); if you ship this AAB, publish again and upload the new AAB instead. This warning doesn't stop the native symbols upload (APKs from dotnet publish aren't affected)." />
+    <Warning Condition="'$(_DdBundleConfigCheckExitCode)' != '' AND '$(_DdBundleConfigCheckExitCode)' != '0' AND '$(_DdBundleConfigCheckExitCode)' != '2'"
+             Text="Datadog: couldn't check whether the APKs Google Play builds from $(_DdNativeSymbolsAab) leave the native libraries uncompressed (see the lines above). If they do, native crashes in C# code won't show C# methods and lines in apps installed from Google Play: see SYMBOLS.md." />
 
     <!-- One folder per ABI, each library under the name crash frames show (its APK name), so
          names never collide across ABIs. -->

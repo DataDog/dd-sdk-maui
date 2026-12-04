@@ -83,6 +83,9 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
     /// <param name="packagingBypassesSdk">Packaging takes Mono's output directly (as if the Android build changed).</param>
     /// <param name="lateProperties">Properties set after the SDK's targets are imported, as a Directory.Build.targets does.</param>
     /// <param name="linesIn">Which compiled libraries get line information, when Mono keeps symbols: "App" (as when only the app's assembly has a PDB), "all" or "none".</param>
+    /// <param name="bundleConfig">If set, packaging also makes an AAB, with this BundleConfig.pb.</param>
+    /// <param name="packageFormats">AndroidPackageFormats: Release's default, unless set.</param>
+    /// <param name="packageFormat">AndroidPackageFormat, if set; otherwise Android derives it from AndroidPackageFormats.</param>
     private Result Publish(
         bool native = true,
         bool uploadSymbols = true,
@@ -101,6 +104,9 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         string linesIn = "all",
         string lateProperties = "",
         string ndkOutput = NdkUploaded,
+        byte[]? bundleConfig = null,
+        string packageFormats = "aab;apk",
+        string packageFormat = "",
         string targets = "BeforeBuild;_TestPackage;DatadogUploadMapping;DatadogUploadNdkSymbols;DatadogSymbolReport")
     {
         var root = _workDir.FullName;
@@ -116,6 +122,12 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         File.WriteAllBytes(Path.Combine(fixtures, "full.so"), ElfBuilder.WithSymbols());
         File.WriteAllBytes(Path.Combine(fixtures, "stripped.so"), ElfBuilder.Stripped());
         File.WriteAllBytes(Path.Combine(fixtures, "symbols-only.so"), ElfBuilder.SymbolsOnly());
+        var bundleConfigFixture = Path.Combine(fixtures, "BundleConfig.pb");
+        File.Delete(bundleConfigFixture);
+        if (bundleConfig != null)
+        {
+            File.WriteAllBytes(bundleConfigFixture, bundleConfig);
+        }
         var appLibrary = linesIn == "none" ? "symbols-only.so" : "full.so";
         var otherLibrary = linesIn == "all" ? "full.so" : "symbols-only.so";
         // The inputs of trimming and AOT: older than their stamps after a first run, so both are
@@ -185,6 +197,14 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
                 <IntermediateLinkDir>obj\linked\</IntermediateLinkDir>
                 <_LinkSemaphore>$(IntermediateLinkDir)Link.semaphore</_LinkSemaphore>
                 <_AndroidUseMarshalMethods>{marshalMethods}</_AndroidUseMarshalMethods>
+                <AndroidPackageFormats>{packageFormats}</AndroidPackageFormats>
+                <AndroidPackageFormat>{packageFormat}</AndroidPackageFormat>
+              </PropertyGroup>
+              <!-- As Android sets it (Xamarin.Android.Common.targets): it builds an AAB only when
+                   this is aab. -->
+              <PropertyGroup>
+                <AndroidPackageFormat Condition=" $(AndroidPackageFormats.Contains('aab')) And '$(AndroidPackageFormat)' == '' ">aab</AndroidPackageFormat>
+                <AndroidPackageFormat Condition=" '$(AndroidPackageFormat)' == '' ">apk</AndroidPackageFormat>
               </PropertyGroup>
               <Import Project="{TargetsFile}" />
               <PropertyGroup>
@@ -254,6 +274,14 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
                 <WriteLinesToFile File="obj\pkg\classes.dex" Lines="dex" Overwrite="true" />
                 <ZipDirectory SourceDirectory="obj\pkg" DestinationFile="bin\com.example.app-Signed.apk" Overwrite="true" />
                 <Copy SourceFiles="bin\com.example.app-Signed.apk" DestinationFolder="publish" />
+                <!-- An AAB too, when the test gives a bundle configuration: like bundletool's, with
+                     the configuration at its root, and the base module's assets. -->
+                <RemoveDir Directories="obj\aab" />
+                <MakeDir Directories="obj\aab\base\assets" Condition="Exists('{bundleConfigFixture}')" />
+                <Copy SourceFiles="{bundleConfigFixture}" DestinationFolder="obj\aab" Condition="Exists('{bundleConfigFixture}')" />
+                <Copy SourceFiles="@(AndroidAsset)" DestinationFolder="obj\aab\base\assets" Condition="Exists('{bundleConfigFixture}')" />
+                <ZipDirectory SourceDirectory="obj\aab" DestinationFile="bin\com.example.app-Signed.aab" Overwrite="true" Condition="Exists('{bundleConfigFixture}')" />
+                <Copy SourceFiles="bin\com.example.app-Signed.aab" DestinationFolder="publish" Condition="Exists('{bundleConfigFixture}')" />
               </Target>
             </Project>
             """);
@@ -688,5 +716,136 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         // Like the other uploads without a key: no warning of its own.
         Assert.DoesNotContain("no Android native symbols uploaded", result.Output);
         Assert.Equal(Outcome.NoSymbolTable, result.Packaged("App"));
+    }
+
+    // Google Play builds the APKs it installs from the AAB, by default with the native libraries
+    // left uncompressed: Android loads them from inside the APK, and crash frames name the APK.
+    private const string AabWarningStart = "warning : Datadog: native crashes in C# code won't show C# methods and lines in apps installed from Google Play: the APKs Play builds from ";
+    private const string AabWarningEnd = "com.example.app-Signed.aab leave the native libraries uncompressed (on Android 6 and later), and Android loads them from inside the APK. Turn off uncompressNativeLibraries (\"enabled\": false) in the app's bundle configuration (AndroidBundleConfigurationFile, see SYMBOLS.md); if you ship this AAB, publish again and upload the new AAB instead. This warning doesn't stop the native symbols upload (APKs from dotnet publish aren't affected).";
+    private const string AabUnreadableWarning = "warning : Datadog: couldn't check whether the APKs Google Play builds from ";
+
+    private static byte[] BundleConfigNamed(string name) => name switch
+    {
+        "dotnet default" => BundleConfigCheckerTests.DotnetDefault,
+        "dotnet compressed" => BundleConfigCheckerTests.DotnetWithLibrariesCompressed,
+        "enabled" => BundleConfigCheckerTests.Optimizations(BundleConfigCheckerTests.UncompressNativeLibraries(BundleConfigCheckerTests.Enabled(1))),
+        _ => throw new ArgumentException(name),
+    };
+
+    [UnixTheory]
+    [InlineData("dotnet default", "aab;apk", "")]
+    [InlineData("dotnet default", "aab", "")]
+    [InlineData("dotnet default", "apk", "aab")]
+    [InlineData("enabled", "aab;apk", "")]
+    public void WarnsBeforeUploadingWhenThePublishedAabLeavesTheLibrariesUncompressed(string bundleConfig, string packageFormats, string packageFormat)
+    {
+        var result = Publish(bundleConfig: BundleConfigNamed(bundleConfig), packageFormats: packageFormats, packageFormat: packageFormat);
+
+        Assert.Equal(0, result.ExitCode);
+        // One warning, the SDK's: the check's exit code isn't a failure.
+        Assert.DoesNotContain("MSB3073", result.Output);
+        Assert.Contains(AabWarningStart, result.Output);
+        Assert.Contains(AabWarningEnd, result.Output);
+        // Before the upload, which goes on.
+        Assert.True(result.Output.IndexOf(AabWarningStart, StringComparison.Ordinal) < result.Output.IndexOf("Datadog: Uploading 2 Android native libraries", StringComparison.Ordinal));
+        Assert.Equal(new[]
+        {
+            "ndk-symbols", "upload", "obj/dd_ndk_upload/",
+            "--build-id", result.BuildId!,
+        }, result.NdkArgs);
+        Assert.Contains("Android native symbols: uploaded (2 of 2 libraries), keyed by build ID", result.Output);
+        Assert.Contains("Android mapping: uploaded, keyed by build ID", result.Output);
+        Assert.DoesNotContain(AabUnreadableWarning, result.Output);
+        Assert.DoesNotContain("FAILED", result.Output);
+    }
+
+    [UnixFact]
+    public void DoesNotWarnWhenThePublishedAabStoresTheLibrariesCompressed()
+    {
+        var result = Publish(bundleConfig: BundleConfigNamed("dotnet compressed"));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("com.example.app-Signed.aab has uncompressNativeLibraries turned off", result.Output);
+        Assert.Contains("Android native symbols: uploaded (2 of 2 libraries), keyed by build ID", result.Output);
+        Assert.DoesNotContain("warning", result.Output);
+    }
+
+    [UnixFact]
+    public void WarnsInDebugLikeModeToo()
+    {
+        var result = Publish(debugLike: true, trimmerRemoveSymbols: "false", bundleConfig: BundleConfigNamed("dotnet default"));
+
+        Assert.Contains(AabWarningEnd, result.Output);
+        Assert.NotNull(result.NdkArgs);
+    }
+
+    [UnixFact]
+    public void TheAabWarningDoesNotFailTheBuildWithFailOnSymbolUploadError()
+    {
+        var result = Publish(failOnError: true, bundleConfig: BundleConfigNamed("dotnet default"));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains(AabWarningEnd, result.Output);
+        Assert.DoesNotContain("symbol uploads FAILED", result.Output);
+    }
+
+    // An AAB from an earlier build: publishing copies whatever AAB the build output has when
+    // either property names aab, but Android only builds one when AndroidPackageFormat is aab.
+    [UnixTheory]
+    [InlineData("apk", "")]
+    [InlineData("aab;apk", "apk")]
+    public void DoesNotCheckAnAabThisBuildDidNotMake(string packageFormats, string packageFormat)
+    {
+        var result = Publish(bundleConfig: BundleConfigNamed("dotnet default"), packageFormats: packageFormats, packageFormat: packageFormat);
+
+        Assert.True(File.Exists(Path.Combine(result.Root, "publish", "com.example.app-Signed.aab")));
+        Assert.DoesNotContain("--check-bundle-config", result.Output);
+        Assert.DoesNotContain("warning", result.Output);
+        Assert.NotNull(result.NdkArgs);
+    }
+
+    [UnixTheory]
+    [InlineData("setting off")]
+    [InlineData("no ndk-symbols command")]
+    [InlineData("no API key")]
+    [InlineData("symbol uploads off")]
+    public void DoesNotCheckTheAabWhenNoNativeSymbolsAreToBeUploaded(string scenario)
+    {
+        var bundleConfig = BundleConfigNamed("dotnet default");
+        var result = scenario switch
+        {
+            "setting off" => Publish(native: false, bundleConfig: bundleConfig),
+            "no ndk-symbols command" => Publish(ndkCommand: false, bundleConfig: bundleConfig),
+            "no API key" => Publish(apiKey: false, bundleConfig: bundleConfig),
+            _ => Publish(uploadSymbols: false, bundleConfig: bundleConfig),
+        };
+
+        Assert.True(File.Exists(Path.Combine(result.Root, "publish", "com.example.app-Signed.aab")));
+        Assert.DoesNotContain("--check-bundle-config", result.Output);
+        Assert.DoesNotContain("installed from Google Play", result.Output);
+    }
+
+    [UnixFact]
+    public void StillWarnsAboutTheAabWhenTheNativeSymbolsUploadFails()
+    {
+        // Check 2 failed: nothing is uploaded, and the warning doesn't claim otherwise.
+        var result = Publish(packagingBypassesSdk: true, bundleConfig: BundleConfigNamed("dotnet default"));
+
+        Assert.Contains(AabWarningEnd, result.Output);
+        Assert.Null(result.NdkArgs);
+        Assert.Contains("Android native symbols: FAILED", result.Output);
+    }
+
+    [UnixFact]
+    public void WarnsWhenTheAabsConfigurationCantBeRead()
+    {
+        var result = Publish(bundleConfig: [0x12]);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains(AabUnreadableWarning, result.Output);
+        Assert.Contains("com.example.app-Signed.aab leave the native libraries uncompressed (see the lines above). If they do, native crashes in C# code won't show C# methods and lines in apps installed from Google Play: see SYMBOLS.md.", result.Output);
+        Assert.Contains("reading the bundle configuration of", result.Output);
+        Assert.DoesNotContain(AabWarningStart, result.Output);
+        Assert.NotNull(result.NdkArgs);
     }
 }

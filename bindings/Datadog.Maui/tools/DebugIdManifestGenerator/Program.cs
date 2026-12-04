@@ -9,6 +9,7 @@ using Datadog.Maui.Tools.DebugIdManifestGenerator;
 
 const string StagePdbsCommand = "--stage-pdbs";
 const string CheckNativeSymbolsCommand = "--check-native-symbols";
+const string CheckBundleConfigCommand = "--check-bundle-config";
 
 // --stage-pdbs exit codes: 0 = every assembly that had candidates got a matching PDB staged;
 // 2 = staging done, but at least one assembly had candidates and none matched (its frames
@@ -24,6 +25,11 @@ if (args.Length >= 1 && args[0] == StagePdbsCommand)
 if (args.Length >= 1 && args[0] == CheckNativeSymbolsCommand)
 {
     return CheckNativeSymbols(args[1..]);
+}
+
+if (args.Length >= 1 && args[0] == CheckBundleConfigCommand)
+{
+    return CheckBundleConfig(args[1..]);
 }
 
 if (args.Length < 1)
@@ -128,6 +134,40 @@ static int CheckNativeSymbols(string[] checkArgs)
         : 0;
 }
 
+// --check-bundle-config exit codes: 0 = the APKs Google Play builds from the AAB store the
+// native libraries compressed (uncompressNativeLibraries is turned off), and Android extracts
+// them at install; 2 = they leave them uncompressed (bundletool's default, on Android 6 and
+// later), and Android loads them from inside the APK; 1 = usage error, or the AAB's
+// configuration couldn't be read.
+static int CheckBundleConfig(string[] checkArgs)
+{
+    if (checkArgs.Length != 1)
+    {
+        PrintUsage();
+        return 1;
+    }
+
+    var path = checkArgs[0];
+    BundleConfigChecker.Outcome outcome;
+    try
+    {
+        outcome = BundleConfigChecker.CheckBundle(path);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Datadog: reading the bundle configuration of {path} failed: {ex.Message}");
+        return 1;
+    }
+
+    if (outcome == BundleConfigChecker.Outcome.Extracted)
+    {
+        Console.WriteLine($"Datadog: {path} has uncompressNativeLibraries turned off: the APKs built from it store the native libraries compressed, and Android extracts them at install");
+        return 0;
+    }
+    Console.WriteLine($"Datadog: {path} doesn't have uncompressNativeLibraries turned off: the APKs built from it leave the native libraries uncompressed (on Android 6 and later), and Android loads them from inside the APK");
+    return StageExitUnmatched;
+}
+
 // A single "@<file>" argument reads paths (one per line) from a response file instead of the
 // command line — needed because a MAUI app's framework + package references can push the
 // expanded path list past cmd.exe's ~8,191-character command-line limit.
@@ -141,4 +181,5 @@ static void PrintUsage()
     Console.Error.WriteLine("Usage: DebugIdManifestGenerator <output-manifest-path> [assembly-path ...] | <output-manifest-path> @<response-file>");
     Console.Error.WriteLine("       DebugIdManifestGenerator --stage-pdbs <manifest-path> <output-directory> @<candidate-pdbs-response-file> [@<only-assemblies-named-like-response-file>]");
     Console.Error.WriteLine("       DebugIdManifestGenerator --check-native-symbols @<native-libraries-response-file>");
+    Console.Error.WriteLine("       DebugIdManifestGenerator --check-bundle-config <aab-path>");
 }

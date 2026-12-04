@@ -22,7 +22,7 @@ export DATADOG_API_KEY=your-api-key
 |----------|------|---------------|-------------|
 | **iOS** | `.dSYM` bundle | Native crashes + AOT-compiled C# method names | `dotnet publish -r ios-arm64` |
 | **Android** | `mapping.txt` | R8/ProGuard obfuscated Java/Kotlin class and method names | `dotnet publish` with `AndroidLinkTool=r8` |
-| **Android** (opt-in) | `libaot-*.dll.so` | Native crashes in C# code: method, file and line | `dotnet publish` with `DatadogUploadAndroidNativeSymbols=true` (see [below](#android-native-crashes-in-c-code-opt-in)) |
+| **Android** (opt-in) | `libaot-*.dll.so` | Native crashes in C# code: method, file and line | `dotnet publish` with `DatadogUploadAndroidNativeSymbols=true` (see [below](#android-native-crashes-in-c-code-opt-in); apps installed from Google Play also need a [bundle option](#apps-installed-from-google-play-aab)) |
 | **Both** | Portable PDB | Managed C# stack traces (file/line info), correlated by build-time debug ID manifest | `dotnet publish` (Debug symbols enabled) |
 
 ## Quick start
@@ -55,7 +55,7 @@ All configuration is done via MSBuild properties. These can be set in your `.csp
 | `DatadogApiKey` | No | — | API key passed directly. If not set, the `DATADOG_API_KEY` environment variable is used instead |
 | `DatadogKeepPortablePdbs` | No | `false` | iOS only, and only applies when `DatadogUploadSymbols=true`. Some debug configurations (e.g. `soft-debug`) bundle the Portable PDB inside the `.app`; since symbolication is always done offline from the uploaded PDB, it's stripped from the bundle by default. Set to `true` to keep it in the bundle instead |
 | `DatadogFailOnSymbolUploadError` | No | `false` | Set to `true` to fail the build when a symbol upload fails. By default failures are reported as an MSBuild warning |
-| `DatadogUploadAndroidNativeSymbols` | No | `false` | Android only, and only applies when `DatadogUploadSymbols=true`. Set to `true` to also upload the app's compiled C# libraries, so that native crashes in C# code show the C# method, file and line (see [Android: native crashes in C# code](#android-native-crashes-in-c-code-opt-in)) |
+| `DatadogUploadAndroidNativeSymbols` | No | `false` | Android only, and only applies when `DatadogUploadSymbols=true`. Set to `true` to also upload the app's compiled C# libraries, so that native crashes in C# code show the C# method, file and line (see [Android: native crashes in C# code](#android-native-crashes-in-c-code-opt-in)). Apps installed from Google Play also need a bundle option (see [Apps installed from Google Play](#apps-installed-from-google-play-aab)) |
 
 ### Setting properties in `.csproj`
 
@@ -173,13 +173,13 @@ In Release, the app's C# code is compiled ahead of time to native libraries (`li
 </PropertyGroup>
 ```
 
-Set both properties in the project file, a `Directory.Build.props` or on the command line: a `Directory.Build.targets` is read too late for the build to keep the symbols, and the build warns.
+Set both properties in the project file, a `Directory.Build.props` or on the command line: a `Directory.Build.targets` is read too late for the build to keep the symbols, and the build warns. Native crashes are only reported with native crash reporting on (`NativeCrashReportEnabled = true` in the SDK configuration, see the [README](README.md)). Apps installed from Google Play need one more setting: see [Apps installed from Google Play](#apps-installed-from-google-play-aab) below.
 
-The app keeps its size (to within a few KB: the trimmed assemblies keep a small debug entry) and its startup time: the libraries it ships are stripped as usual, and only the copies uploaded to Datadog keep their symbols. Each `dotnet publish` uploads about 20 MB per ABI. It works on .NET 9 and 10 with the Mono runtime (the default) and Android's AOT compilation (the Release default), and needs a `datadog-ci` that has the `ndk-symbols upload` command. Otherwise the build warns and uploads everything else as without the setting.
+The app keeps its size (to within a few KB: the trimmed assemblies keep a small debug entry) and its startup time: the libraries it ships are stripped as usual, and only the copies uploaded to Datadog keep their symbols. Each `dotnet publish` uploads about 20 MB per ABI. It works on .NET 9 and 10 with the Mono runtime (the default) and Android's AOT compilation (the Release default), and needs a `datadog-ci` that has the `ndk-symbols upload` command. Otherwise the build warns and uploads everything else as without the opt-in.
 
 **Coverage:** with Android's default profiled AOT, only the app's own assembly is fully compiled to native code; other assemblies are only partly compiled, and their remaining code runs as JIT code, which can't be symbolicated. `<AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>` compiles everything, at the cost of a bigger app.
 
-**Android's debug-like mode:** if you build with `-p:AndroidIncludeDebugSymbols=true` (on the command line; in a project file Android overrides it), the libraries already keep their symbols and are uploaded as they are; the app is left as you built it. Add `-p:TrimmerRemoveSymbols=false` to keep the lines too. That mode makes the app bigger and slower to start (in our test app, +43% APK size and +42% cold start), so the setting alone is the recommended way.
+**Android's debug-like mode:** if you build with `-p:AndroidIncludeDebugSymbols=true` (on the command line; in a project file Android overrides it), the libraries already keep their symbols and are uploaded as they are; the app is left as you built it. Add `-p:TrimmerRemoveSymbols=false` to keep the lines too. That mode makes the app bigger and slower to start (in our test app, +43% APK size and +42% cold start), so the opt-in alone is the recommended way.
 
 If the upload itself failed (the summary shows `Android native symbols: FAILED (some library uploads failed)`, or a datadog-ci error), upload the libraries again with the build ID shipped in the app, from the project folder, before building again or cleaning (the libraries are staged in `obj/`):
 
@@ -189,6 +189,36 @@ datadog-ci ndk-symbols upload obj/Release/net10.0-android/dd_ndk_upload \
 ```
 
 With `-r <rid>`, both folders are under `<rid>/` (e.g. `obj/Release/net10.0-android/android-arm64/dd_ndk_upload`). When a check failed instead, nothing is staged: there's nothing valid to upload for that build.
+
+### Apps installed from Google Play (AAB)
+
+Google Play doesn't install the AAB you upload as it is: it builds APKs from it and, on Android 6 and later (always on Android 9 and later), usually leaves the native libraries uncompressed in them, so that Android loads them straight from the APK. The app's compiled C# libraries loaded that way show up in native crash reports under the APK's name instead of their own (for example `split_config.arm64_v8a.apk` instead of `libaot-MyApp.dll.so`), so their frames can't be symbolicated.
+
+The fix is the bundle option `uncompressNativeLibraries`, turned off with `"enabled": false`: the APKs then store the libraries compressed, Android extracts them when the app is installed, and the frames name them again. Create a file `BundleConfig.json` in the project folder:
+
+```json
+{
+  "optimizations": {
+    "uncompressNativeLibraries": {
+      "enabled": false
+    }
+  }
+}
+```
+
+and point the build to it with the .NET Android property `AndroidBundleConfigurationFile` (a path relative to the project folder), next to the two properties above:
+
+```xml
+<AndroidBundleConfigurationFile>BundleConfig.json</AndroidBundleConfigurationFile>
+```
+
+If the app already has a bundle configuration file, add `"uncompressNativeLibraries": { "enabled": false }` to its `optimizations` (or change `true` to `false` there). Setting `android:extractNativeLibs="true"` in the app's manifest doesn't help: .NET already sets it, and Google Play overrides it when it builds the APKs.
+
+The cost is on the device: Android keeps the extracted libraries next to the APK, so the installed app takes more space, and according to Google, app updates can be bigger. In our test app, the APK holding the arm64 native libraries went from 25 MB to 11 MB, but with their extracted copies those libraries take about 36 MB on the device instead of 25 MB: about 10 MB more for the app. Bundletool estimates the download size stays about the same. The AAB itself doesn't change, apart from its configuration, and neither does what's uploaded to Datadog.
+
+APKs built by `dotnet publish` already store the libraries compressed, unless the app's manifest sets `android:extractNativeLibs="false"`: installs from them, outside Google Play, need nothing. The AAB and the APK of one publish carry the same build ID, and share the uploaded symbols.
+
+When the AAB a publish makes doesn't have the option turned off, `dotnet publish` warns (*"native crashes in C# code won't show C# methods and lines in apps installed from Google Play: …"*); the native symbols upload goes on, for the APK. Native crashes from installs of that AAB stay unsymbolicated, including those already reported. If you ship that AAB, add the option, publish again, and upload the new AAB to Google Play instead (with a new version code, if the old one was uploaded already); the new publish uploads its own native symbols, under its own build ID. If you only distribute APKs, publish APKs only, with `<AndroidPackageFormats>apk</AndroidPackageFormats>` and without `AndroidPackageFormat=aab` (Release builds make both an AAB and an APK by default).
 
 ## SDK framework symbols (DatadogWrapper)
 
@@ -216,7 +246,7 @@ The targets file defines these MSBuild targets, which run after `dotnet publish`
 
 4. **`DatadogUploadPortablePdb`** (iOS + Android) — Uploads first-party Portable PDBs via `datadog-ci ppdb-symbols upload`, correlated by the build-time debug ID manifest (`dd_debug_ids.json`) generated alongside the build. For each first-party assembly (the ones whose PDB lands in the build output directory), it uploads the PDB that matches the assembly the app actually ships, staged in `obj/…/dd_ppdb_upload/`. On iOS device builds the linker rewrites the app's assembly and writes a new matching PDB under `obj/…/linked/`; the copy in the build output directory describes the pre-link assembly and would resolve frames to the wrong lines, so it is not uploaded there.
 
-5. **`DatadogUploadNdkSymbols`** (Android, opt-in) — With `DatadogUploadAndroidNativeSymbols=true`, uploads the app's compiled C# libraries with their symbols via `datadog-ci ndk-symbols upload`, keyed by the build ID, after checking they have a symbol table and debug information. During the build, Mono is told to keep names and debug information (and the trimmer to keep the PDBs Mono reads lines from), and the APK gets stripped copies, so it keeps its size.
+5. **`DatadogUploadNdkSymbols`** (Android, opt-in) — With `DatadogUploadAndroidNativeSymbols=true`, uploads the app's compiled C# libraries with their symbols via `datadog-ci ndk-symbols upload`, keyed by the build ID, after checking they have a symbol table and debug information. When the build makes an AAB, it first checks that the AAB has `uncompressNativeLibraries` turned off, and warns if not (see [Apps installed from Google Play](#apps-installed-from-google-play-aab)). During the build, Mono is told to keep names and debug information (and the trimmer to keep the PDBs Mono reads lines from), and the APK gets stripped copies, so it keeps its size.
 
 6. **`DatadogSymbolReport`** — Prints a summary of what was uploaded (service, version, site, file paths).
 
@@ -250,6 +280,7 @@ bin/Release/net10.0-android/
   example.pdb                  <-- portable PDB (uploaded to Datadog)
   publish/
     com.datadog.maui.test.apk <-- distributable package
+    com.datadog.maui.test-Signed.aab <-- app bundle for Google Play (Release builds make both)
     datadog.buildId           <-- copy of the build ID the package ships, when it ships one
 obj/Release/net10.0-android/
   dd_ndk_upload/<abi>/libaot-*.dll.so  <-- compiled C# libraries with symbols (uploaded with DatadogUploadAndroidNativeSymbols=true)
@@ -289,6 +320,9 @@ With `DatadogUploadAndroidNativeSymbols=true`, the SDK slims the app's compiled 
 **"Android native symbols: FAILED (…)"**
 The SDK checks that the libraries it uploads still have their symbols, and that the app gets the stripped copies. A failed check usually means a .NET Android update changed the build steps the SDK relies on: the app still ships slim libraries and everything else is uploaded; only the native symbols are not. Please report it, with the .NET Android workload version (`dotnet workload list`). In that case the build also warns that the SDK can't keep the symbols with this Android build: to upload native symbols anyway, build in Android's debug-like mode, with `-p:AndroidIncludeDebugSymbols=true -p:TrimmerRemoveSymbols=false` on the command line, which makes the app bigger and slower to start (see Android's debug-like mode above).
 
+**"native crashes in C# code won't show C# methods and lines in apps installed from Google Play: …"**
+The AAB the publish made doesn't have the bundle option `uncompressNativeLibraries` turned off: see [Apps installed from Google Play](#apps-installed-from-google-play-aab). The SDK reads the option from that AAB itself. If `AndroidBundleConfigurationFile` is set already, check its path, relative to the project folder (with a wrong path, .NET warns `Could not find file …` and builds the AAB without your file), and that the file has `"uncompressNativeLibraries": { "enabled": false }` under `optimizations` (an object, not `false`). If you don't distribute the AAB, publish APKs only (same section). With *"couldn't check whether the APKs Google Play builds from … leave the native libraries uncompressed"* instead, the SDK couldn't read the AAB's configuration (the lines before the warning say why): check your bundle configuration file as above.
+
 **"Skipping Portable PDB upload — no debug-id manifest found"**
 The debug ID manifest (`dd_debug_ids.json`) is generated during `Build`, which `Publish` depends on. If it's missing, check that `DebugSymbols` and `DebugType` are set (`<DebugType>portable</DebugType>`) and that the build itself succeeded.
 
@@ -302,7 +336,7 @@ Symbols take up to 5 minutes to process after upload. Check **Error Tracking > S
 
 ### Android NDK crash symbols
 
-When `nativeCrashReportEnabled` is set to `true` in the RUM configuration, `dd-sdk-android-ndk` captures crashes in native (C/C++) code. These stack traces require unstripped `.so` files (ELF debug symbols) for symbolication — the R8 `mapping.txt` only covers Java/Kotlin obfuscation and does not help with native frames.
+When `NativeCrashReportEnabled` is set to `true` in the SDK configuration, `dd-sdk-android-ndk` captures crashes in native (C/C++) code. These stack traces require unstripped `.so` files (ELF debug symbols) for symbolication — the R8 `mapping.txt` only covers Java/Kotlin obfuscation and does not help with native frames.
 
 In a MAUI app, native `.so` files come from:
 - **The .NET runtime** (`libmonosgen-2.0.so`, `libmonodroid.so`) — symbols are published by Microsoft on their symbol server, not generated during your build
@@ -310,4 +344,4 @@ In a MAUI app, native `.so` files come from:
 - **The app's C# code, compiled ahead of time** (`libaot-*.dll.so`) — uploaded with `DatadogUploadAndroidNativeSymbols=true` (see [Android: native crashes in C# code](#android-native-crashes-in-c-code-opt-in))
 - **Custom native C/C++ libraries** — rare in MAUI apps, but if present their symbols would need manual upload via `datadog-ci ndk-symbols upload <folder> --build-id <the app's build ID>`
 
-The current automatic upload (mapping.txt + dSYM) covers the typical MAUI use case. If you see unsymbolicated native frames in NDK crash reports, the missing symbols likely belong to the .NET runtime and would need to be sourced from Microsoft's symbol server.
+If you see unsymbolicated native frames in NDK crash reports: frames in the app's compiled C# libraries, or frames that name an APK (such as `split_config.arm64_v8a.apk`) instead of a library, need `DatadogUploadAndroidNativeSymbols=true` and, in apps installed from Google Play, the bundle option described in [Apps installed from Google Play](#apps-installed-from-google-play-aab); other missing symbols likely belong to the .NET runtime and would need to be sourced from Microsoft's symbol server.
