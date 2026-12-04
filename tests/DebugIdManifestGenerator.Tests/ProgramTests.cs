@@ -27,7 +27,7 @@ public sealed class ProgramTests : IDisposable
 
     public void Dispose() => _workDir.Delete(recursive: true);
 
-    private static (int ExitCode, string StdOut, string StdErr) RunTool(params string[] args)
+    internal static (int ExitCode, string StdOut, string StdErr) RunTool(params string[] args)
     {
         var startInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
