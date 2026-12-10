@@ -148,7 +148,7 @@ The build ID is only shipped when the mapping upload with that same ID will run:
 - it's a `dotnet publish` (not a `dotnet build` or an IDE deploy) of a build that embeds its assemblies in the package, as Release builds do, with `DatadogUploadSymbols=true` and an API key set;
 - the app uses the Mono runtime, the default (with CoreCLR or NativeAOT, no build ID ships);
 - R8 produces a mapping file (see above);
-- the installed `datadog-ci` has the `jvm-mappings upload` command. Upgrade `datadog-ci` to a version that has it; with an older one, the build says so, ships no build ID, and uploads the mapping file by service and version as before.
+- the installed `datadog-ci` has the `jvm-mappings upload` command (datadog-ci 5.30.0 or later). Upgrade `datadog-ci` if it's older; with an older one, the build says so, ships no build ID, and uploads the mapping file by service and version as before.
 
 The build summary shows the build ID (`Android build ID: …`). A copy is kept next to the published app, as `datadog.buildId` in the publish folder. If a mapping upload failed, upload it again with that copy and the mapping file published next to it (later builds rewrite the one in `bin/Release/net10.0-android/`), from the project folder:
 
@@ -238,7 +238,7 @@ dSYMs are only generated for device builds (`-r ios-arm64`). Simulator builds (`
 Ensure R8 is enabled in your `.csproj` with `<AndroidLinkTool>r8</AndroidLinkTool>` and `<AndroidCreateProguardMappingFile>true</AndroidCreateProguardMappingFile>`.
 
 **"not shipping an Android build ID (the installed datadog-ci has no jvm-mappings command; upgrade it)"**
-Upgrade `datadog-ci` (`npm install -g @datadog/datadog-ci`). Until then, the mapping file is uploaded by service and version.
+Upgrade `datadog-ci` to 5.30.0 or later (`npm install -g @datadog/datadog-ci`). Until then, the mapping file is uploaded by service and version.
 
 **"Android mapping: FAILED (this build didn't decide the app's build ID (no build ran); …)"**
 The mapping upload ran without a build, for example with `dotnet msbuild -t:DatadogUploadMapping`, so the SDK doesn't know which build ID the published app carries. It uploads nothing rather than a mapping file the app's events might never match. Publish again, or upload the published app's mapping file with `datadog-ci` and the `datadog.buildId` copy next to it, as shown above.
