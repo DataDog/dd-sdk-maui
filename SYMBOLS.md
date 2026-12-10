@@ -175,7 +175,7 @@ In Release, the app's C# code is compiled ahead of time to native libraries (`li
 
 Set both properties in the project file, a `Directory.Build.props` or on the command line: a `Directory.Build.targets` is read too late for the build to keep the symbols, and the build warns. Native crashes are only reported with native crash reporting on (`NativeCrashReportEnabled = true` in the SDK configuration, see the [README](README.md)). Apps installed from Google Play need one more setting: see [Apps installed from Google Play](#apps-installed-from-google-play-aab) below.
 
-The app keeps its size (to within a few KB: the trimmed assemblies keep a small debug entry) and its startup time: the libraries it ships are stripped as usual, and only the copies uploaded to Datadog keep their symbols. Each `dotnet publish` uploads about 20 MB per ABI. It works on .NET 9 and 10 with the Mono runtime (the default) and Android's AOT compilation (the Release default), and needs a `datadog-ci` that has the `ndk-symbols upload` command. Otherwise the build warns and uploads everything else as without the opt-in.
+The app keeps its size (to within a few KB: the trimmed assemblies keep a small debug entry) and its startup time: the libraries it ships are stripped as usual, and only the copies uploaded to Datadog keep their symbols. Each `dotnet publish` uploads about 20 MB per ABI. It works on .NET 9 and 10 with the Mono runtime (the default) and Android's AOT compilation (the Release default), and needs datadog-ci 5.30.0 or later, for its `ndk-symbols upload` command. Otherwise the build warns and uploads everything else as without the opt-in.
 
 **Coverage:** with Android's default profiled AOT, only the app's own assembly is fully compiled to native code; other assemblies are only partly compiled, and their remaining code runs as JIT code, which can't be symbolicated. `<AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>` compiles everything, at the cost of a bigger app.
 
@@ -309,7 +309,7 @@ Upgrade `datadog-ci` to 5.30.0 or later (`npm install -g @datadog/datadog-ci`). 
 The mapping upload ran without a build, for example with `dotnet msbuild -t:DatadogUploadMapping`, so the SDK doesn't know which build ID the published app carries. It uploads nothing rather than a mapping file the app's events might never match. Publish again, or upload the published app's mapping file with `datadog-ci` and the `datadog.buildId` copy next to it, as shown above.
 
 **"no Android native symbols uploaded: the installed datadog-ci has no ndk-symbols command; upgrade it"**
-Upgrade `datadog-ci` (`npm install -g @datadog/datadog-ci`). Everything else is uploaded as without `DatadogUploadAndroidNativeSymbols`.
+Upgrade `datadog-ci` to 5.30.0 or later (`npm install -g @datadog/datadog-ci`). Everything else is uploaded as without `DatadogUploadAndroidNativeSymbols`.
 
 **"no Android native symbols uploaded: the app doesn't use the Mono runtime"** / **"…isn't AOT-compiled"**
 `DatadogUploadAndroidNativeSymbols` only applies to C# code compiled ahead of time by Mono: the Release default on .NET 9 and 10. With CoreCLR or the interpreter, there are no such libraries to upload.
