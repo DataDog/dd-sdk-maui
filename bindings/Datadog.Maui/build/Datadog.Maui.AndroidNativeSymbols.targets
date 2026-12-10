@@ -121,18 +121,21 @@
     <Delete Files="$(_LinkSemaphore);$(_AndroidStampDirectory)_AndroidAot.stamp"
             Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)'"
             ContinueOnError="true" />
-    <!-- The new state is only recorded once the reset happened, so a failed one (a file in use)
-         is tried again by the next build. -->
+    <!-- The new state is only recorded once the reset happened, so a failed one (a file in use,
+         such as a PDB that keeps the trimmer's output folder from being removed) is tried again
+         by the next build. -->
     <PropertyGroup>
-      <_DdNativeSymbolsResetFailed Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND (Exists('$(_LinkSemaphore)') OR Exists('$(_AndroidStampDirectory)_AndroidAot.stamp'))">true</_DdNativeSymbolsResetFailed>
+      <_DdNativeSymbolsResetFailed Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND (('$(IntermediateLinkDir)' != '' AND Exists('$(IntermediateLinkDir)')) OR Exists('$(_LinkSemaphore)') OR Exists('$(_AndroidStampDirectory)_AndroidAot.stamp'))">true</_DdNativeSymbolsResetFailed>
     </PropertyGroup>
     <Warning Condition="'$(_DdNativeSymbolsResetFailed)' == 'true'"
-             Text="Datadog: couldn't make the trimmer and Mono run again after DatadogUploadAndroidNativeSymbols changed ($(_LinkSemaphore) or $(_AndroidStampDirectory)_AndroidAot.stamp couldn't be deleted). Delete the obj folder and build again." />
+             Text="Datadog: couldn't make the trimmer and Mono run again after DatadogUploadAndroidNativeSymbols changed (the trimmer's output folder $(IntermediateLinkDir), $(_LinkSemaphore) or $(_AndroidStampDirectory)_AndroidAot.stamp couldn't be deleted). Delete the obj folder and build again." />
+    <!-- If the state can't be written, the next build only resets again. -->
     <WriteLinesToFile File="$(_DdNativeSymbolsStateFile)"
                       Lines="$(_DdNativeSymbolsState)"
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true"
-                      Condition="'$(_DdNativeSymbolsResetFailed)' != 'true'" />
+                      Condition="'$(_DdNativeSymbolsResetFailed)' != 'true'"
+                      ContinueOnError="true" />
     <ItemGroup>
       <FileWrites Include="$(_DdNativeSymbolsStateFile)" />
     </ItemGroup>
@@ -257,13 +260,15 @@
           Condition="'$(DatadogUploadAndroidNativeSymbols)' == 'true' AND $(TargetFramework.Contains('-android'))">
 
     <!-- Staging, recreated on every publish: whatever happens below, the folder never holds
-         an earlier build's libraries (they would be uploaded under this build's ID). -->
+         an earlier build's libraries (they would be uploaded under this build's ID). Run
+         without a build (dotnet msbuild -t:DatadogUploadNdkSymbols), the target uploads
+         nothing and leaves what the last publish staged, for the manual upload in SYMBOLS.md. -->
     <PropertyGroup>
       <_DdNdkUploadDirectory>$(IntermediateOutputPath)dd_ndk_upload\</_DdNdkUploadDirectory>
       <_DdNdkUploadListFile>$(IntermediateOutputPath)dd_ndk_upload.files</_DdNdkUploadListFile>
     </PropertyGroup>
-    <RemoveDir Directories="$(_DdNdkUploadDirectory)" ContinueOnError="true" />
-    <Delete Files="$(_DdNdkUploadListFile)" ContinueOnError="true" />
+    <RemoveDir Directories="$(_DdNdkUploadDirectory)" Condition="'$(_DdBuildIdDecided)' == 'true'" ContinueOnError="true" />
+    <Delete Files="$(_DdNdkUploadListFile)" Condition="'$(_DdBuildIdDecided)' == 'true'" ContinueOnError="true" />
 
     <!-- The first reason that applies, if any, keeps the libraries from being uploaded. -->
     <PropertyGroup>
@@ -313,8 +318,11 @@
              Text="Datadog: couldn't check whether the APKs Google Play builds from $(_DdNativeSymbolsAab) leave the native libraries uncompressed (see the lines above). If they do, native crashes in C# code won't show C# methods and lines in apps installed from Google Play: see SYMBOLS.md." />
 
     <!-- One folder per ABI, each library under the name crash frames show (its APK name), so
-         names never collide across ABIs. -->
+         names never collide across ABIs. If the folder an earlier publish staged couldn't be
+         removed (a library in use), nothing is staged: datadog-ci uploads the whole folder, so
+         its libraries would go up under this build's ID. -->
     <PropertyGroup>
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsProblem)' == '' AND Exists('$(_DdNdkUploadDirectory)')">the staging folder of an earlier publish ($(_DdNdkUploadDirectory)) couldn't be removed</_DdNativeSymbolsProblem>
       <_DdNativeSymbolsCanStage Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsProblem)' == ''">true</_DdNativeSymbolsCanStage>
     </PropertyGroup>
     <ItemGroup Condition="'$(_DdNativeSymbolsCanStage)' == 'true'">
@@ -344,7 +352,12 @@
     <WriteLinesToFile File="$(_DdNdkUploadListFile)"
                       Lines="@(_DdNativeSymbolsStaged->'%(FullPath)')"
                       Overwrite="true"
-                      Condition="'$(_DdNativeSymbolsCanStage)' == 'true' AND '$(_DdNativeSymbolsProblem)' == ''" />
+                      Condition="'$(_DdNativeSymbolsCanStage)' == 'true' AND '$(_DdNativeSymbolsProblem)' == ''"
+                      ContinueOnError="true" />
+    <!-- A list that can't be written (a file in use) is a failed check, not a failed build. -->
+    <PropertyGroup Condition="'$(_DdNativeSymbolsCanStage)' == 'true' AND '$(_DdNativeSymbolsProblem)' == '' AND '$(MSBuildLastTaskResult)' == 'false'">
+      <_DdNativeSymbolsProblem>writing the list of libraries to check ($(_DdNdkUploadListFile)) failed</_DdNativeSymbolsProblem>
+    </PropertyGroup>
     <Exec Command="dotnet exec &quot;$(_DdDebugIdManifestGeneratorDll)&quot; --check-native-symbols &quot;@$(_DdNdkUploadListFile)&quot;"
           Condition="'$(_DdNativeSymbolsCanStage)' == 'true' AND '$(_DdNativeSymbolsProblem)' == ''"
           IgnoreExitCode="true"

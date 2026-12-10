@@ -704,6 +704,99 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
 
         Assert.Null(result.NdkArgs);
         Assert.Contains("Android native symbols: skipped (this build didn't decide the app's build ID (no build ran))", result.Output);
+        // What the last publish staged stays, for the manual upload SYMBOLS.md describes.
+        Assert.Equal(Outcome.HasSymbols, NativeSymbolsChecker.Check(result.StagedLibrary("App")));
+        Assert.True(File.Exists(Path.Combine(result.Root, "obj", "dd_ndk_upload.files")));
+    }
+
+    /// <summary>
+    /// Makes a file impossible to delete, as a file in use on Windows is, with macOS's immutable
+    /// flag (MSBuild's RemoveDir would undo a read-only permission). Returns false on other
+    /// systems, where setting such a flag needs root: the test then has nothing to check.
+    /// </summary>
+    private static bool MakeUndeletable(string file) => OperatingSystem.IsMacOS() && Chflags("uchg", file);
+
+    private static void MakeDeletable(string file)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            Chflags("nouchg", file);
+        }
+    }
+
+    private static bool Chflags(string flags, string file)
+    {
+        using var process = Process.Start(new ProcessStartInfo("chflags") { ArgumentList = { flags, file } })!;
+        process.WaitForExit();
+        return process.ExitCode == 0;
+    }
+
+    [UnixTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReportsAListOfLibrariesThatCantBeWrittenAsAFailedUpload(bool failOnError)
+    {
+        // A folder where the list goes: writing it fails, as with a file in use.
+        Directory.CreateDirectory(Path.Combine(_workDir.FullName, "obj", "dd_ndk_upload.files"));
+
+        var result = Publish(failOnError: failOnError);
+
+        // Not the publish failing on its own: the symbol report applies the configured policy.
+        Assert.Equal(failOnError, result.ExitCode != 0);
+        Assert.Null(result.NdkArgs);
+        Assert.Contains("Android native symbols: FAILED (writing the list of libraries to check", result.Output);
+        Assert.Contains((failOnError ? "error" : "warning") + " : Datadog: one or more symbol uploads FAILED", result.Output);
+    }
+
+    [UnixFact]
+    public void UploadsNothingWhenAnEarlierPublishsStagingCantBeRemoved()
+    {
+        Assert.NotNull(Publish().NdkArgs);
+        var staged = Path.Combine(_workDir.FullName, "obj", "dd_ndk_upload", "arm64-v8a", "libaot-App.dll.so");
+        if (!MakeUndeletable(staged))
+        {
+            return;
+        }
+        try
+        {
+            var result = Publish();
+
+            // datadog-ci uploads the whole folder: the earlier libraries would go up under this
+            // build's ID.
+            Assert.Equal(0, result.ExitCode);
+            Assert.Null(result.NdkArgs);
+            Assert.Contains("Android native symbols: FAILED (the staging folder of an earlier publish", result.Output);
+        }
+        finally
+        {
+            MakeDeletable(staged);
+        }
+    }
+
+    [UnixFact]
+    public void TriesTheResetAgainWhenTheTrimmersFolderCantBeRemoved()
+    {
+        // The trimmer's stamp outside its folder, so that only the folder survives the reset.
+        const string stampOutside = "<_LinkSemaphore>obj\\link.semaphore</_LinkSemaphore>";
+        Publish(lateProperties: stampOutside);
+        var linked = Path.Combine(_workDir.FullName, "obj", "linked", "App.dll");
+        if (!MakeUndeletable(linked))
+        {
+            return;
+        }
+        try
+        {
+            var off = Publish(native: false, lateProperties: stampOutside);
+
+            // A PDB left in the folder would break Android's marshal methods rewriter
+            // (XARMM7009): the new state isn't recorded, so the next build resets again.
+            Assert.Contains("warning : Datadog: couldn't make the trimmer and Mono run again", off.Output);
+            Assert.Equal("slim", File.ReadAllText(Path.Combine(off.Root, "obj", "dd_native_symbols.state")).Trim());
+        }
+        finally
+        {
+            MakeDeletable(linked);
+        }
     }
 
     [UnixFact]
