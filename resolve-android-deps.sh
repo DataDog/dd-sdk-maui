@@ -83,8 +83,9 @@ python3 "$SCRIPT_DIR/resolve-android-deps.py" "$DEPS_JSON" "$BINDINGS_DIR" "$CHE
 if [ "$PYTHON_EXIT" -eq 2 ]; then
     log_section "Done (with warnings)"
     echo ""
-    echo "AndroidMavenLibrary versions have been auto-updated."
-    echo "Review the warnings above and update NuGet PackageReference versions manually."
+    echo "Any AndroidMavenLibrary version changes listed above have been applied."
+    echo "Review the NuGet warnings above and update PackageReference versions manually"
+    echo "once a NuGet release covers the resolved Maven version."
 elif [ "$PYTHON_EXIT" -ne 0 ]; then
     log_section "Done (drift detected)"
     exit 1

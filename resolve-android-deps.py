@@ -84,16 +84,18 @@ for artifact, info in deps.items():
         removed_deps.append(artifact)
         continue
 
-    if old_maven != new_maven:
+    changed = old_maven != new_maven
+    if changed:
         maven_updates.append((artifact, old_maven, new_maven))
-        nuget_name = info.get("nuget_name")
-        if nuget_name and info.get("package_ref_csproj"):
-            # Check if the current NuGet package already covers the new Maven version
-            covers_maven = info.get("nuget_covers_maven")
-            if covers_maven and parse_version(covers_maven) >= parse_version(new_maven):
-                covered = True
-            else:
-                covered = False
+
+    # Check NuGet coverage on every run, not only when the Maven version changes.
+    # Otherwise a gap is reported once, then hidden as soon as maven_version is
+    # updated in the mapping (e.g. Maven okhttp 4.12.1 vs a NuGet binding of 4.12.0).
+    nuget_name = info.get("nuget_name")
+    if nuget_name and info.get("package_ref_csproj"):
+        covers_maven = info.get("nuget_covers_maven")
+        covered = bool(covers_maven) and parse_version(covers_maven) >= parse_version(new_maven)
+        if changed or not covered:
             nuget_warnings.append((artifact, nuget_name, old_maven, new_maven, covered))
 
 # Detect new deps from tracked groups
@@ -142,7 +144,10 @@ if nuget_uncovered:
         nuget_ver = deps[artifact].get("nuget_version", "?")
         covers = deps[artifact].get("nuget_covers_maven", "?")
         print(f"  {nuget_name} (currently {nuget_ver}, covers up to Maven {covers})")
-        print(f"    Maven dep {artifact} changed: {old_maven} \u2192 {new_maven}")
+        if old_maven != new_maven:
+            print(f"    Maven dep {artifact} changed: {old_maven} \u2192 {new_maven}")
+        else:
+            print(f"    Maven dep {artifact} resolves to {new_maven}, newer than the NuGet package covers")
         print(f"    \u2192 Find a {nuget_name} release on nuget.org that covers Maven {new_maven}")
 
 if new_deps:
@@ -167,6 +172,10 @@ if check_only:
     sys.exit(0)
 
 # ── Apply changes ─────────────────────────────────────────────────────────────
+
+if not maven_updates:
+    # Only warnings (NuGet gaps, new or removed deps): nothing to write.
+    sys.exit(2 if nuget_uncovered else 0)
 
 def update_csproj_version(csproj_dir, include_pattern, old_version, new_version):
     """Update Version attribute for a matching Include in a csproj file."""
