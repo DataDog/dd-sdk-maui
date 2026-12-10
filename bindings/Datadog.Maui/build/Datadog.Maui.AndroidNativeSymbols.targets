@@ -103,15 +103,19 @@
        are removed, so both run again from scratch. The whole folder goes, not just the stamp:
        the trimmer doesn't remove the PDBs an earlier run kept, and Android's marshal methods
        rewriter fails on a PDB that no longer matches its assembly (XARMM7009). These are
-       private names (.NET 9 and 10); if they change, check 1 or 2 catches the result. -->
+       private names (.NET 9 and 10); if they change, check 1 or 2 catches the result.
+       Every ABI resets together: .NET Android needs the trimmed assemblies of all ABIs to match
+       (GenerateJavaStubs fails otherwise, XAGJS7009). So this runs in every ABI's build, also
+       one the app doesn't AOT-compile, and follows the setting as requested, not the mode
+       that applies to that ABI. -->
   <Target Name="_DdSyncNativeSymbolsState"
           BeforeTargets="_RunILLink;_AndroidAotCompilation"
           DependsOnTargets="_DdNativeSymbolsMode"
-          Condition="'$(AndroidApplication)' == 'true' AND '$(RuntimeIdentifier)' != '' AND '$(AotAssemblies)' == 'true'">
+          Condition="'$(AndroidApplication)' == 'true' AND '$(RuntimeIdentifier)' != ''">
     <PropertyGroup>
       <_DdNativeSymbolsStateFile>$(IntermediateOutputPath)dd_native_symbols.state</_DdNativeSymbolsStateFile>
       <_DdNativeSymbolsState>default</_DdNativeSymbolsState>
-      <_DdNativeSymbolsState Condition="'$(_DdNativeSymbolsMode)' == 'slim'">slim</_DdNativeSymbolsState>
+      <_DdNativeSymbolsState Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(DatadogUploadSymbols)' == 'true'">slim</_DdNativeSymbolsState>
       <_DdNativeSymbolsPreviousState>default</_DdNativeSymbolsPreviousState>
       <_DdNativeSymbolsPreviousState Condition="Exists('$(_DdNativeSymbolsStateFile)')">$([System.IO.File]::ReadAllText('$(_DdNativeSymbolsStateFile)').Trim())</_DdNativeSymbolsPreviousState>
     </PropertyGroup>
@@ -121,25 +125,38 @@
     <Delete Files="$(_LinkSemaphore);$(_AndroidStampDirectory)_AndroidAot.stamp"
             Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)'"
             ContinueOnError="true" />
-    <!-- A reset can fail (a file in use). The trimmer's folder only matters when turning the
-         setting off: when turning it on, the trimmer writes its PDBs again over the old ones.
-         After a failed reset, obj holds an unknown mix, so "pending" is recorded: it matches
-         neither state, so the next build resets again, whatever the setting. -->
+    <!-- A reset can fail (a file in use). Turning the setting off, a leftover trimmer folder
+         counts. Turning it on, only PDBs left in it do: the trimmer writes the PDBs it keeps
+         again, but not the PDB of an assembly now built without one, and that stale PDB would
+         break Android's marshal methods rewriter. -->
+    <ItemGroup Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND '$(_DdNativeSymbolsState)' == 'slim' AND '$(IntermediateLinkDir)' != ''">
+      <_DdNativeSymbolsLeftoverPdb Include="$([MSBuild]::EnsureTrailingSlash('$(IntermediateLinkDir)'))**/*.pdb" />
+    </ItemGroup>
+    <!-- Turning the setting off, Mono only compiles again (stripping) when its stamp is gone or
+         its inputs changed. With the stamp left, it could reuse its unstripped libraries in this
+         very build, so the build stops, as with a missing llvm-strip, and the state isn't
+         recorded, so that no later build skips the reset. Not in debug-like mode, where the
+         libraries keep their symbols anyway. -->
     <PropertyGroup>
-      <_DdNativeSymbolsResetFailed Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND (('$(_DdNativeSymbolsState)' == 'default' AND '$(IntermediateLinkDir)' != '' AND Exists('$(IntermediateLinkDir)')) OR Exists('$(_LinkSemaphore)') OR Exists('$(_AndroidStampDirectory)_AndroidAot.stamp'))">true</_DdNativeSymbolsResetFailed>
-      <_DdNativeSymbolsStateToRecord>$(_DdNativeSymbolsState)</_DdNativeSymbolsStateToRecord>
-      <_DdNativeSymbolsStateToRecord Condition="'$(_DdNativeSymbolsResetFailed)' == 'true'">pending</_DdNativeSymbolsStateToRecord>
+      <_DdNativeSymbolsResetFailed Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND (('$(_DdNativeSymbolsState)' == 'default' AND '$(IntermediateLinkDir)' != '' AND Exists('$(IntermediateLinkDir)')) OR '@(_DdNativeSymbolsLeftoverPdb)' != '' OR Exists('$(_LinkSemaphore)') OR Exists('$(_AndroidStampDirectory)_AndroidAot.stamp'))">true</_DdNativeSymbolsResetFailed>
+      <_DdNativeSymbolsMonoStampLeft Condition="'$(_DdNativeSymbolsState)' == 'default' AND '$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND '$(AndroidIncludeDebugSymbols)' != 'true' AND Exists('$(_AndroidStampDirectory)_AndroidAot.stamp')">true</_DdNativeSymbolsMonoStampLeft>
     </PropertyGroup>
+    <Error Condition="'$(_DdNativeSymbolsMonoStampLeft)' == 'true'"
+           Text="Datadog: couldn't delete $(_AndroidStampDirectory)_AndroidAot.stamp after DatadogUploadAndroidNativeSymbols was turned off, so Mono might not compile again and the app would ship unstripped native libraries. Check that the file isn't read-only or in use, delete the obj folder and build again." />
+    <!-- No automatic retry of a failed reset. In a build for several ABIs, .NET Android's
+         post-trimming step runs once, in the outer build, and only runs again when the last
+         ABI's trimmer did: resetting one ABI alone, in a later build, leaves that ABI without
+         the files the step writes, and the build fails until obj is deleted. So the state is
+         recorded whether or not the reset worked (all ABIs then agree), and a failed reset asks
+         for obj to be deleted. -->
     <Warning Condition="'$(_DdNativeSymbolsResetFailed)' == 'true'"
-             Text="Datadog: couldn't fully reset the trimmer's and Mono's output for DatadogUploadAndroidNativeSymbols ($(IntermediateLinkDir), $(_LinkSemaphore) or $(_AndroidStampDirectory)_AndroidAot.stamp couldn't be deleted); the next build tries again. If this keeps happening, delete the obj folder." />
+             Text="Datadog: couldn't fully reset the trimmer's and Mono's output after DatadogUploadAndroidNativeSymbols changed ($(IntermediateLinkDir), $(_LinkSemaphore) or $(_AndroidStampDirectory)_AndroidAot.stamp couldn't be deleted). Delete the obj folder and build again." />
     <!-- Recorded before the trimmer and Mono run. With the setting on, Mono makes unstripped
          libraries: if the state can't be recorded, a later build with the setting off could see
-         no change and ship them, so the build stops, as with a missing llvm-strip. With it off,
-         a failed write doesn't affect the app (the next build with the setting off resets
-         again), but if the file still says "slim", a later build with the setting on would see
-         no change and keep Mono's stripped libraries: the build warns to delete obj first. -->
+         no change and ship them, so the build stops. With it off, a failed write doesn't affect
+         this app, but the ABIs no longer agree: the build warns to delete obj first. -->
     <WriteLinesToFile File="$(_DdNativeSymbolsStateFile)"
-                      Lines="$(_DdNativeSymbolsStateToRecord)"
+                      Lines="$(_DdNativeSymbolsState)"
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true"
                       ContinueOnError="true" />
@@ -147,9 +164,9 @@
       <_DdNativeSymbolsStateWriteFailed Condition="'$(MSBuildLastTaskResult)' == 'false'">true</_DdNativeSymbolsStateWriteFailed>
     </PropertyGroup>
     <Error Condition="'$(_DdNativeSymbolsState)' == 'slim' AND '$(_DdNativeSymbolsStateWriteFailed)' == 'true'"
-           Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is on; a later build with it off could ship unstripped native libraries. Check that the file isn't read-only or in use, and build again." />
-    <Warning Condition="'$(_DdNativeSymbolsState)' != 'slim' AND '$(_DdNativeSymbolsStateWriteFailed)' == 'true' AND '$(_DdNativeSymbolsPreviousState)' == 'slim'"
-             Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is off. This app isn't affected, but delete the obj folder before turning the setting on again, or the Android native symbols upload will fail." />
+           Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is on; a later build with it off could ship unstripped native libraries. Check that the file isn't read-only or in use, delete the obj folder and build again." />
+    <Warning Condition="'$(_DdNativeSymbolsState)' != 'slim' AND '$(_DdNativeSymbolsStateWriteFailed)' == 'true' AND '$(_DdNativeSymbolsPreviousState)' != '$(_DdNativeSymbolsState)'"
+             Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is off. This app isn't affected, but delete the obj folder before building again." />
     <ItemGroup>
       <FileWrites Include="$(_DdNativeSymbolsStateFile)" />
     </ItemGroup>

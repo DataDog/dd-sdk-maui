@@ -787,7 +787,7 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
     }
 
     [UnixFact]
-    public void TriesTheResetAgainWhenTheTrimmersFolderCantBeRemoved()
+    public void AsksToDeleteObjWhenTheTrimmersFolderCantBeRemoved()
     {
         // A PDB the trimmer kept, in use: the trimmer's folder survives the reset.
         Publish();
@@ -807,13 +807,16 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         }
 
         // The build goes on and Mono strips again, but the PDB left in the folder would break
-        // Android's marshal methods rewriter (XARMM7009): the next build resets again.
+        // Android's marshal methods rewriter (XARMM7009): the build asks for obj to be deleted.
         Assert.Equal(0, off.ExitCode);
         Assert.Contains("warning : Datadog: couldn't fully reset the trimmer's and Mono's output", off.Output);
+        Assert.Contains("Delete the obj folder and build again", off.Output);
         Assert.Equal(Outcome.NoSymbolTable, off.Packaged("App"));
+
+        // No automatic retry: in a build for several ABIs, resetting one ABI alone would break
+        // .NET Android's incremental build. The state is recorded, as in every other ABI.
         var again = Publish(native: false);
-        Assert.Equal(["[False]", "[]", "[]"], again.AotStripSettings);
-        Assert.False(File.Exists(pdb));
+        Assert.Equal(["[False]", "[]"], again.AotStripSettings);
         Assert.DoesNotContain("couldn't fully reset the trimmer's and Mono's output", again.Output);
     }
 
@@ -844,7 +847,7 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
     }
 
     [UnixFact]
-    public void TriesTheResetAgainWhenMonosStampCantBeRemoved()
+    public void AsksToDeleteObjWhenMonosStampCantBeRemovedTurningTheSettingOn()
     {
         Publish(native: false);
         var stamp = Path.Combine(_workDir.FullName, "obj", "stamp", "_AndroidAot.stamp");
@@ -863,15 +866,14 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         }
 
         // Mono didn't run again, so its libraries are the earlier build's stripped ones: nothing
-        // to upload, reported, and the app still gets stripped copies. The next build resets again.
+        // to upload, reported, and the app still gets stripped copies. The build asks for obj to
+        // be deleted.
         Assert.Equal(0, on.ExitCode);
         Assert.Contains("warning : Datadog: couldn't fully reset the trimmer's and Mono's output", on.Output);
+        Assert.Contains("Delete the obj folder and build again", on.Output);
         Assert.Null(on.NdkArgs);
         Assert.Contains("Android native symbols: FAILED (the compiled C# libraries have no symbols", on.Output);
         Assert.Equal(Outcome.NoSymbolTable, on.Packaged("App"));
-        var again = Publish();
-        Assert.Equal(["[]", "[False]"], again.AotStripSettings);
-        Assert.NotNull(again.NdkArgs);
     }
 
     [UnixFact]
@@ -909,6 +911,101 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
     }
 
     [UnixFact]
+    public void AsksToDeleteObjWhenAnOldPdbSurvivesTurningTheSettingOn()
+    {
+        // A PDB an earlier build kept, for an assembly now built without one: the trimmer won't
+        // write it again, and Android's marshal methods rewriter fails on a stale PDB.
+        Publish(native: false);
+        var pdb = Path.Combine(_workDir.FullName, "obj", "linked", "Old.pdb");
+        File.WriteAllText(pdb, "pdb");
+        if (!MakeUndeletable(pdb))
+        {
+            return;
+        }
+        Result on;
+        try
+        {
+            on = Publish();
+        }
+        finally
+        {
+            MakeDeletable(pdb);
+        }
+
+        Assert.Contains("warning : Datadog: couldn't fully reset the trimmer's and Mono's output", on.Output);
+        Assert.Contains("Delete the obj folder and build again", on.Output);
+    }
+
+    [UnixFact]
+    public void ResetsAnAbiWithoutAotTooWhenTheSettingChanges()
+    {
+        // An ABI the app doesn't AOT-compile (AOT off for the emulator's, say) re-trims with the
+        // others: .NET Android needs the trimmed assemblies of all ABIs to match.
+        Publish(aot: false);
+        var off = Publish(native: false, aot: false);
+        Assert.Equal(2, off.TrimmerRemoveSymbolsValues.Length);
+        var unchanged = Publish(native: false, aot: false);
+        Assert.Equal(2, unchanged.TrimmerRemoveSymbolsValues.Length);
+    }
+
+    [UnixFact]
+    public void StopsTheBuildWhenTurningTheSettingOffLeavesMonosStamp()
+    {
+        Publish();
+        var stamp = Path.Combine(_workDir.FullName, "obj", "stamp", "_AndroidAot.stamp");
+        if (!MakeUndeletable(stamp))
+        {
+            return;
+        }
+        Result off;
+        try
+        {
+            off = Publish(native: false);
+        }
+        finally
+        {
+            MakeDeletable(stamp);
+        }
+
+        // Mono could reuse its unstripped libraries in this very build: it stops before packaging.
+        Assert.NotEqual(0, off.ExitCode);
+        Assert.Contains("error : Datadog: couldn't delete", off.Output);
+        Assert.Equal(["[False]"], off.AotStripSettings);
+
+        // The next build resets again, and the app gets stripped libraries.
+        var again = Publish(native: false);
+        Assert.Equal(0, again.ExitCode);
+        Assert.Equal(["[False]", "[]"], again.AotStripSettings);
+        Assert.Equal(Outcome.NoSymbolTable, again.Packaged("App"));
+    }
+
+    [UnixFact]
+    public void DoesNotStopADebugLikeBuildThatLeavesMonosStamp()
+    {
+        Publish();
+        var stamp = Path.Combine(_workDir.FullName, "obj", "stamp", "_AndroidAot.stamp");
+        if (!MakeUndeletable(stamp))
+        {
+            return;
+        }
+        Result debugLike;
+        try
+        {
+            // The setting turned off, in debug-like mode.
+            debugLike = Publish(native: false, debugLike: true);
+        }
+        finally
+        {
+            MakeDeletable(stamp);
+        }
+
+        // In debug-like mode the libraries keep their symbols anyway: the build only warns.
+        Assert.Equal(0, debugLike.ExitCode);
+        Assert.DoesNotContain("couldn't delete", debugLike.Output);
+        Assert.Contains("warning : Datadog: couldn't fully reset the trimmer's and Mono's output", debugLike.Output);
+    }
+
+    [UnixFact]
     public void StopsTheBuildWhenTurningTheSettingOnCantBeRecorded()
     {
         Publish(native: false);
@@ -935,34 +1032,6 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
     }
 
     [UnixFact]
-    public void StopsTheBuildWhenAFailedResetCantBeRecorded()
-    {
-        Publish(native: false);
-        var stamp = Path.Combine(_workDir.FullName, "obj", "stamp", "_AndroidAot.stamp");
-        var state = Path.Combine(_workDir.FullName, "obj", "dd_native_symbols.state");
-        if (!MakeUndeletable(stamp) || !MakeUndeletable(state))
-        {
-            return;
-        }
-        try
-        {
-            var on = Publish();
-
-            // The file would still say "default" while obj holds an unknown mix: the build
-            // stops before Mono runs, as when the setting can't be recorded.
-            Assert.NotEqual(0, on.ExitCode);
-            Assert.Contains("error : Datadog: couldn't record in", on.Output);
-            Assert.Equal(["[]"], on.AotStripSettings);
-            Assert.Null(on.NdkArgs);
-        }
-        finally
-        {
-            MakeDeletable(stamp);
-            MakeDeletable(state);
-        }
-    }
-
-    [UnixFact]
     public void ResetsAgainWhenTurningTheSettingOffCantBeRecorded()
     {
         Publish();
@@ -981,13 +1050,12 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
             MakeDeletable(state);
         }
 
-        // No reason to stop: the state still says "slim", so the next build with the setting off
-        // resets again. A build with it on wouldn't (Mono's libraries are stripped now): the
-        // build says to delete obj first.
+        // No reason to stop: this app is stripped. But the state still says "slim", so in a build
+        // for several ABIs they'd no longer agree: the build asks for obj to be deleted first.
         Assert.Equal(0, off.ExitCode);
         Assert.Equal(Outcome.NoSymbolTable, off.Packaged("App"));
         Assert.Contains("warning : Datadog: couldn't record in", off.Output);
-        Assert.Contains("delete the obj folder before turning the setting on again", off.Output);
+        Assert.Contains("delete the obj folder before building again", off.Output);
         Assert.Equal("slim", File.ReadAllText(state).Trim());
         var again = Publish(native: false);
         Assert.Equal(["[False]", "[]", "[]"], again.AotStripSettings);
