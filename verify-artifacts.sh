@@ -278,7 +278,15 @@ if [ "$RUN_DEPS" = true ]; then
     log_section "Android transitive dependency alignment"
 
     if [ -f "$SCRIPT_DIR/resolve-android-deps.sh" ] && [ -f "$SCRIPT_DIR/android-transitive-deps.json" ]; then
-        if "$SCRIPT_DIR/resolve-android-deps.sh" --check 2>&1 | tail -n +7; then
+        # Capture output instead of piping into tail: without pipefail, the `if`
+        # would test tail's exit status and drift would never be reported.
+        DEPS_EXIT=0
+        DEPS_OUTPUT=$("$SCRIPT_DIR/resolve-android-deps.sh" --check 2>&1) || DEPS_EXIT=$?
+        echo "$DEPS_OUTPUT" | tail -n +7
+        if [ "$DEPS_EXIT" -eq 0 ] && echo "$DEPS_OUTPUT" | grep -q "NuGet PackageReference versions need updating"; then
+            # Known upstream gap (no NuGet release covers the resolved Maven version yet): warn, don't fail.
+            log_warn "Transitive dependency versions match the mapping, but some NuGet packages lag behind Maven (see above)"
+        elif [ "$DEPS_EXIT" -eq 0 ]; then
             log_pass "Transitive dependency versions match the mapping"
         else
             log_fail "Transitive dependency drift detected"

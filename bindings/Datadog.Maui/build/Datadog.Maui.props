@@ -1,0 +1,29 @@
+<!--
+  Datadog.Maui.props
+  Automatically loaded by MSBuild for any project that references the Datadog.Maui
+  NuGet package (placed under buildTransitive/, so it applies to transitive consumers).
+
+  NuGet imports .props files before the body of the app's project file, so every
+  property here is a default the app can still override in its own .csproj.
+
+  HttpActivityPropagationSupport:
+    Automatic HttpClient resource tracking (DdAutoResourceTracker) listens to .NET's
+    HttpHandlerDiagnosticListener, which only exists when this feature switch is on.
+    The .NET for Android SDK turns it off for every build and the .NET for iOS SDK turns
+    it off for optimized (Release) builds, and the trimmer then removes the code behind
+    it, so without this default no HttpClient request is tracked in a Release build.
+    Both SDKs only set it when it's still empty, which is why it has to be set here,
+    before they run, and not in Datadog.Maui.targets.
+
+    Apps that don't want it (e.g. they turn automatic resource tracking off and want the
+    smaller binary) can opt out in their .csproj:
+
+      <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+-->
+<Project>
+
+  <PropertyGroup>
+    <HttpActivityPropagationSupport Condition="'$(HttpActivityPropagationSupport)' == ''">true</HttpActivityPropagationSupport>
+  </PropertyGroup>
+
+</Project>

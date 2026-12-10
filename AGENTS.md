@@ -401,7 +401,10 @@ When bumping the native Android SDK, `resolve-android-deps.sh` automatically:
 - Resolves the Gradle dependency tree
 - Auto-updates `AndroidMavenLibrary` versions in csproj files (kronos only — everything else is NuGet-provided
   and must be bumped by hand)
-- Warns when a NuGet `PackageReference` needs manual review (Maven version exceeds `nuget_covers_maven`)
+- Warns when a NuGet `PackageReference` needs manual review (Maven version exceeds `nuget_covers_maven`).
+  This runs on every invocation, not only when a version changes, so a gap stays visible until a NuGet release
+  covers it. It is a warning, not a failure: `--check` and `verify-artifacts.sh --deps` still pass. Drift in
+  Maven versions or new tracked deps does fail them.
 
 **iOS has no transitive dependency problem** — SPM statically links everything into the XCFramework.
 

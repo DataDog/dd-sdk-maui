@@ -476,6 +476,14 @@ By default, the SDK automatically tracks:
 - **Actions**: User interactions with buttons, switches, checkboxes, pickers, and gesture recognizers. `Button` and `ImageButton` taps fire on `Pressed` (not `Clicked`) so the action is recorded against the source view before any navigation triggered by a `Clicked` handler can shift the active view. A consequence is that an abandoned press (finger dragged off the button before release) is recorded as a tap.
 - **Resources**: HTTP requests via DiagnosticListener (all HttpClient requests, including third-party libraries)
 
+Resource tracking relies on .NET's `HttpActivityPropagationSupport` feature switch, which the .NET for Android and iOS SDKs turn off for Release builds. The `Datadog.Maui` package turns it back on, so resources are tracked in Release builds without any setup. If you don't need automatic resource tracking and want to keep the switch off, set it in your app's `.csproj`:
+
+```xml
+<PropertyGroup>
+  <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+</PropertyGroup>
+```
+
 Automatic tracking is enabled by default. To customize or disable:
 
 ```csharp
