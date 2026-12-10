@@ -188,7 +188,7 @@ datadog-ci ndk-symbols upload obj/Release/net10.0-android/dd_ndk_upload \
   --build-id-file bin/Release/net10.0-android/publish/datadog.buildId
 ```
 
-With `-r <rid>`, both folders are under `<rid>/` (e.g. `obj/Release/net10.0-android/android-arm64/dd_ndk_upload`). When a check failed instead, nothing is staged: there's nothing valid to upload for that build.
+With `-r <rid>`, both folders are under `<rid>/` (e.g. `obj/Release/net10.0-android/android-arm64/dd_ndk_upload`). When a check failed instead, there's nothing valid to upload for that build: don't upload the folder, which may still hold an earlier publish's libraries.
 
 ### Apps installed from Google Play (AAB)
 

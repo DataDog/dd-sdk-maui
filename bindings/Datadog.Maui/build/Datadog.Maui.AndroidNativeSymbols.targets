@@ -121,21 +121,35 @@
     <Delete Files="$(_LinkSemaphore);$(_AndroidStampDirectory)_AndroidAot.stamp"
             Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)'"
             ContinueOnError="true" />
-    <!-- The new state is only recorded once the reset happened, so a failed one (a file in use,
-         such as a PDB that keeps the trimmer's output folder from being removed) is tried again
-         by the next build. -->
+    <!-- A reset can fail (a file in use). The trimmer's folder only matters when turning the
+         setting off: when turning it on, the trimmer writes its PDBs again over the old ones.
+         After a failed reset, obj holds an unknown mix, so "pending" is recorded: it matches
+         neither state, so the next build resets again, whatever the setting. -->
     <PropertyGroup>
-      <_DdNativeSymbolsResetFailed Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND (('$(IntermediateLinkDir)' != '' AND Exists('$(IntermediateLinkDir)')) OR Exists('$(_LinkSemaphore)') OR Exists('$(_AndroidStampDirectory)_AndroidAot.stamp'))">true</_DdNativeSymbolsResetFailed>
+      <_DdNativeSymbolsResetFailed Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND (('$(_DdNativeSymbolsState)' == 'default' AND '$(IntermediateLinkDir)' != '' AND Exists('$(IntermediateLinkDir)')) OR Exists('$(_LinkSemaphore)') OR Exists('$(_AndroidStampDirectory)_AndroidAot.stamp'))">true</_DdNativeSymbolsResetFailed>
+      <_DdNativeSymbolsStateToRecord>$(_DdNativeSymbolsState)</_DdNativeSymbolsStateToRecord>
+      <_DdNativeSymbolsStateToRecord Condition="'$(_DdNativeSymbolsResetFailed)' == 'true'">pending</_DdNativeSymbolsStateToRecord>
     </PropertyGroup>
     <Warning Condition="'$(_DdNativeSymbolsResetFailed)' == 'true'"
-             Text="Datadog: couldn't make the trimmer and Mono run again after DatadogUploadAndroidNativeSymbols changed (the trimmer's output folder $(IntermediateLinkDir), $(_LinkSemaphore) or $(_AndroidStampDirectory)_AndroidAot.stamp couldn't be deleted). Delete the obj folder and build again." />
-    <!-- If the state can't be written, the next build only resets again. -->
+             Text="Datadog: couldn't fully reset the trimmer's and Mono's output for DatadogUploadAndroidNativeSymbols ($(IntermediateLinkDir), $(_LinkSemaphore) or $(_AndroidStampDirectory)_AndroidAot.stamp couldn't be deleted); the next build tries again. If this keeps happening, delete the obj folder." />
+    <!-- Recorded before the trimmer and Mono run. With the setting on, Mono makes unstripped
+         libraries: if the state can't be recorded, a later build with the setting off could see
+         no change and ship them, so the build stops, as with a missing llvm-strip. With it off,
+         a failed write doesn't affect the app (the next build with the setting off resets
+         again), but if the file still says "slim", a later build with the setting on would see
+         no change and keep Mono's stripped libraries: the build warns to delete obj first. -->
     <WriteLinesToFile File="$(_DdNativeSymbolsStateFile)"
-                      Lines="$(_DdNativeSymbolsState)"
+                      Lines="$(_DdNativeSymbolsStateToRecord)"
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true"
-                      Condition="'$(_DdNativeSymbolsResetFailed)' != 'true'"
                       ContinueOnError="true" />
+    <PropertyGroup>
+      <_DdNativeSymbolsStateWriteFailed Condition="'$(MSBuildLastTaskResult)' == 'false'">true</_DdNativeSymbolsStateWriteFailed>
+    </PropertyGroup>
+    <Error Condition="'$(_DdNativeSymbolsState)' == 'slim' AND '$(_DdNativeSymbolsStateWriteFailed)' == 'true'"
+           Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is on; a later build with it off could ship unstripped native libraries. Check that the file isn't read-only or in use, and build again." />
+    <Warning Condition="'$(_DdNativeSymbolsState)' != 'slim' AND '$(_DdNativeSymbolsStateWriteFailed)' == 'true' AND '$(_DdNativeSymbolsPreviousState)' == 'slim'"
+             Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is off. This app isn't affected, but delete the obj folder before turning the setting on again, or the Android native symbols upload will fail." />
     <ItemGroup>
       <FileWrites Include="$(_DdNativeSymbolsStateFile)" />
     </ItemGroup>
@@ -259,10 +273,11 @@
           DependsOnTargets="_DdNativeSymbolsMode;_DdCheckPackagedAndroidBuildId"
           Condition="'$(DatadogUploadAndroidNativeSymbols)' == 'true' AND $(TargetFramework.Contains('-android'))">
 
-    <!-- Staging, recreated on every publish: whatever happens below, the folder never holds
-         an earlier build's libraries (they would be uploaded under this build's ID). Run
-         without a build (dotnet msbuild -t:DatadogUploadNdkSymbols), the target uploads
-         nothing and leaves what the last publish staged, for the manual upload in SYMBOLS.md. -->
+    <!-- Staging, recreated on every publish with the setting on: whatever happens below, an
+         earlier build's libraries are never uploaded (they would go up under this build's ID).
+         Run without a build (dotnet msbuild -t:DatadogUploadNdkSymbols, or a publish with
+         no build), the target uploads nothing and leaves what the last publish staged, for the
+         manual upload in SYMBOLS.md (done before building again). -->
     <PropertyGroup>
       <_DdNdkUploadDirectory>$(IntermediateOutputPath)dd_ndk_upload\</_DdNdkUploadDirectory>
       <_DdNdkUploadListFile>$(IntermediateOutputPath)dd_ndk_upload.files</_DdNdkUploadListFile>
