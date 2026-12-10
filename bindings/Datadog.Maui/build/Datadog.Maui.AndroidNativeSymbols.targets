@@ -115,7 +115,9 @@
     <PropertyGroup>
       <_DdNativeSymbolsStateFile>$(IntermediateOutputPath)dd_native_symbols.state</_DdNativeSymbolsStateFile>
       <_DdNativeSymbolsState>default</_DdNativeSymbolsState>
-      <_DdNativeSymbolsState Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(DatadogUploadSymbols)' == 'true'">slim</_DdNativeSymbolsState>
+      <!-- "slim" when Mono was told to keep symbols as the project was read (even if a setting
+           changed later, in a Directory.Build.targets), or when the setting is requested now. -->
+      <_DdNativeSymbolsState Condition="'$(_DdAotKeepsSymbols)' == 'true' OR ('$(_DdNativeSymbolsRequested)' == 'true' AND '$(DatadogUploadSymbols)' == 'true')">slim</_DdNativeSymbolsState>
       <_DdNativeSymbolsPreviousState>default</_DdNativeSymbolsPreviousState>
       <_DdNativeSymbolsPreviousState Condition="Exists('$(_DdNativeSymbolsStateFile)')">$([System.IO.File]::ReadAllText('$(_DdNativeSymbolsStateFile)').Trim())</_DdNativeSymbolsPreviousState>
     </PropertyGroup>

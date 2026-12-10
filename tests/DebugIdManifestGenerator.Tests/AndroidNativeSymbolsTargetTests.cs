@@ -433,6 +433,12 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         Assert.Equal(Outcome.NoSymbolTable, result.Packaged("Lib"));
         Assert.Null(result.NdkArgs);
         Assert.Contains("warning : Datadog: no Android native symbols uploaded: DatadogUploadAndroidNativeSymbols needs DatadogUploadSymbols=true.", result.Output);
+
+        // Mono's output is unstripped all the same: the next build with the setting off from the
+        // start resets, so the app doesn't ship it.
+        var off = Publish(native: false);
+        Assert.Equal(["[False]", "[]"], off.AotStripSettings);
+        Assert.Equal(Outcome.NoSymbolTable, off.Packaged("App"));
     }
 
     [UnixTheory]
