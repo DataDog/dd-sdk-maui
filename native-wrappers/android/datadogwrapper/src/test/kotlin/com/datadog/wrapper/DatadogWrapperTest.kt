@@ -315,6 +315,43 @@ class DatadogWrapperTest {
         }
     }
 
+    // -- First-party hosts flag --
+
+    private fun initializeWithFirstPartyHosts(firstPartyHosts: Map<String, Any?>?) {
+        withMockedDatadog {
+            DatadogWrapper.initialize(
+                context = mockContext,
+                clientToken = "pub-test-token",
+                environment = "test",
+                service = null,
+                firstPartyHosts = firstPartyHosts
+            )
+        }
+    }
+
+    @Test
+    fun initialize_withFirstPartyHosts_setsHasFirstPartyHosts() {
+        initializeWithFirstPartyHosts(mapOf("api.example.com" to "datadog"))
+
+        assertTrue(DatadogWrapper.hasFirstPartyHosts)
+    }
+
+    @Test
+    fun initialize_withoutFirstPartyHosts_clearsHasFirstPartyHosts() {
+        initializeWithFirstPartyHosts(mapOf("api.example.com" to "datadog"))
+        initializeWithFirstPartyHosts(null)
+
+        assertEquals(false, DatadogWrapper.hasFirstPartyHosts)
+    }
+
+    @Test
+    fun initialize_withEmptyFirstPartyHosts_clearsHasFirstPartyHosts() {
+        initializeWithFirstPartyHosts(mapOf("api.example.com" to "datadog"))
+        initializeWithFirstPartyHosts(emptyMap())
+
+        assertEquals(false, DatadogWrapper.hasFirstPartyHosts)
+    }
+
     // -- Native crash report enabled --
 
     @Test
