@@ -1,0 +1,469 @@
+<!--
+  Datadog.Maui.AndroidNativeSymbols.targets
+  Imported by Datadog.Maui.targets.
+
+  Opt-in (DatadogUploadAndroidNativeSymbols=true, with DatadogUploadSymbols=true): uploads the
+  app's compiled C# libraries (Mono's AOT output, packaged as lib/<abi>/libaot-<Assembly>.dll.so)
+  with their method names and lines, keyed by the app's build ID (see
+  Datadog.Maui.AndroidBuildId.targets), so that native crashes in C# code show the C# method,
+  file and line (RUM-20516). The app itself keeps today's slim libraries.
+
+  Three cases:
+
+    - Setting off (the default): nothing here changes the build.
+
+    - Setting on, normal Release build: Mono is told to keep names and debug information in
+      its output (private _AndroidAotStripLibraries=False: its only effect is to drop the
+      linker's -s), and the trimmer to keep the PDBs Mono reads lines from
+      (TrimmerRemoveSymbols=false, after the public PrepareForILLink). Mono's output is never
+      modified: stripped copies are made next to it, and the packaging items are pointed at
+      them, so the APK keeps today's size. The full files are uploaded under their APK names.
+
+    - Setting on, in Android's debug-like mode (AndroidIncludeDebugSymbols=true, e.g.
+      -p:AndroidIncludeDebugSymbols=true -p:TrimmerRemoveSymbols=false): the libraries already
+      keep their symbols, and are uploaded as they are; the APK is left as the customer built it.
+
+  Checks, which fail safe:
+    1. before the upload, every library to upload has a symbol table, the sign that Mono kept
+       its symbols (DebugIdManifestGenerator check-native-symbols). Only libraries Mono had a
+       PDB for get line information (the runtime's own assemblies come without PDBs); if none
+       has any, the upload goes on with method names only, and the build warns;
+    2. before packaging, every compiled C# library the packaging gets is one of our stripped
+       copies. If not, the libraries it gets are stripped now (into copies), so the app keeps
+       its size whatever changed in the Android build.
+  A failed check skips the native symbols upload and is reported like a failed upload; the
+  rest of the build and uploads (mapping, Portable PDBs, build ID) are unaffected. The one hard
+  error: without llvm-strip the libraries can't be slimmed, and the build fails rather than ship
+  them twice as big.
+
+  Apps installed from Google Play need one more setting, which the SDK doesn't apply: on
+  Android 6 and later, the APKs Play builds from the AAB usually keep the native libraries
+  uncompressed, and crash frames in them name the APK instead of the library. When the setting
+  applies and the build made an AAB, the build warns unless the AAB has uncompressNativeLibraries
+  turned off (the customer's AndroidBundleConfigurationFile); the upload goes on regardless.
+
+  The AOT compilation runs once per ABI in an inner build of the project (separate MSBuild
+  project instance); the outer build packages the app and uploads. The inner build puts the
+  path of each full library on the item it hands back to the outer build (DatadogUnstripped
+  metadata), which carries it through to the packaging items.
+-->
+<Project>
+
+  <PropertyGroup>
+    <DatadogUploadAndroidNativeSymbols Condition="'$(DatadogUploadAndroidNativeSymbols)' == ''">false</DatadogUploadAndroidNativeSymbols>
+    <_DdNativeSymbolsRequested Condition="'$(DatadogUploadAndroidNativeSymbols)' == 'true' AND $(TargetFramework.Contains('-android'))">true</_DdNativeSymbolsRequested>
+    <!-- Set at evaluation, in the outer and the inner builds alike, before the Android SDK's own
+         default (True unless AndroidIncludeDebugSymbols), which only applies when it's empty.
+         Without AOT, or in debug-like mode, it has no effect. -->
+    <_AndroidAotStripLibraries Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(DatadogUploadSymbols)' == 'true' AND '$(_AndroidAotStripLibraries)' == ''">False</_AndroidAotStripLibraries>
+    <!-- From here on Mono keeps symbols, whatever later changes these settings (a
+         Directory.Build.targets, a target): the slimming below follows this, so the app always
+         gets stripped copies. -->
+    <_DdAotKeepsSymbols Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(DatadogUploadSymbols)' == 'true' AND '$(_AndroidAotStripLibraries)' == 'False'">true</_DdAotKeepsSymbols>
+  </PropertyGroup>
+
+  <!-- Which case applies, in any build (outer or inner): "slim" (normal Release build: Mono
+       keeps symbols, the app gets stripped copies) or "public" (debug-like mode); empty when the
+       setting is off or can't apply. _DdNativeSymbolsOffReason, if set, keeps the upload from
+       running. -->
+  <Target Name="_DdNativeSymbolsMode">
+    <PropertyGroup>
+      <!-- Read again here: a value set after this file was read (in a Directory.Build.targets,
+           or by a target) only shows now, too late for Mono (see below). -->
+      <_DdNativeSymbolsRequested Condition="'$(DatadogUploadAndroidNativeSymbols)' == 'true' AND $(TargetFramework.Contains('-android'))">true</_DdNativeSymbolsRequested>
+      <_DdNativeSymbolsOffReason Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(DatadogUploadSymbols)' != 'true'">DatadogUploadAndroidNativeSymbols needs DatadogUploadSymbols=true</_DdNativeSymbolsOffReason>
+      <_DdNativeSymbolsOffReason Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(_DdNativeSymbolsOffReason)' == '' AND ('$(UseMonoRuntime)' == 'false' OR '$(PublishAot)' == 'true')">the app doesn't use the Mono runtime</_DdNativeSymbolsOffReason>
+      <_DdNativeSymbolsOffReason Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(_DdNativeSymbolsOffReason)' == '' AND '$(AotAssemblies)' != 'true'">the app's C# code isn't AOT-compiled</_DdNativeSymbolsOffReason>
+      <_DdNativeSymbolsOffReason Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(_DdNativeSymbolsOffReason)' == '' AND '$(AndroidIncludeDebugSymbols)' != 'true' AND '$(_DdAotKeepsSymbols)' != 'true'">DatadogUploadAndroidNativeSymbols and DatadogUploadSymbols were set too late for Mono to keep the symbols: set them in the project file, a Directory.Build.props or on the command line, not in a Directory.Build.targets</_DdNativeSymbolsOffReason>
+      <_DdNativeSymbolsMode Condition="'$(_DdAotKeepsSymbols)' == 'true' AND '$(AotAssemblies)' == 'true' AND '$(UseMonoRuntime)' != 'false' AND '$(PublishAot)' != 'true' AND '$(AndroidIncludeDebugSymbols)' != 'true'">slim</_DdNativeSymbolsMode>
+      <_DdNativeSymbolsMode Condition="'$(_DdNativeSymbolsRequested)' == 'true' AND '$(_DdNativeSymbolsOffReason)' == '' AND '$(AndroidIncludeDebugSymbols)' == 'true'">public</_DdNativeSymbolsMode>
+    </PropertyGroup>
+  </Target>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       Inner (per-ABI) build
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <!-- Lines: Mono only writes a line table for an assembly whose PDB sits next to it, and the
+       trimmer deletes the PDBs (Android sets TrimmerRemoveSymbols=true in Release). The PDBs
+       stay in obj/; they never reach the APK. -->
+  <Target Name="_DdKeepPdbsForAot"
+          AfterTargets="PrepareForILLink"
+          DependsOnTargets="_DdNativeSymbolsMode"
+          Condition="'$(_DdAotKeepsSymbols)' == 'true'">
+    <PropertyGroup Condition="'$(_DdNativeSymbolsMode)' == 'slim'">
+      <TrimmerRemoveSymbols>false</TrimmerRemoveSymbols>
+    </PropertyGroup>
+  </Target>
+
+  <!-- The trimmer and Mono only run again when their inputs change, not when these settings do:
+       turning the setting on would keep the stripped libraries of an earlier build (no symbols
+       to upload), and turning it off would keep unstripped ones (twice the size, in the app).
+       When the setting changes, the trimmer's output folder (with its stamp) and Mono's stamp
+       are removed, so both run again from scratch. The whole folder goes, not just the stamp:
+       the trimmer doesn't remove the PDBs an earlier run kept, and Android's marshal methods
+       rewriter fails on a PDB that no longer matches its assembly (XARMM7009). These are
+       private names (.NET 9 and 10); if they change, check 1 or 2 catches the result.
+       Every ABI resets together: .NET Android needs the trimmed assemblies of all ABIs to match
+       (GenerateJavaStubs fails otherwise, XAGJS7009). So this runs in every ABI's build, also
+       one the app doesn't AOT-compile, and follows what Mono was told to do (the same in every
+       ABI), not the mode that applies to that ABI. -->
+  <Target Name="_DdSyncNativeSymbolsState"
+          BeforeTargets="_RunILLink;_AndroidAotCompilation"
+          DependsOnTargets="_DdNativeSymbolsMode"
+          Condition="'$(AndroidApplication)' == 'true' AND '$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <_DdNativeSymbolsStateFile>$(IntermediateOutputPath)dd_native_symbols.state</_DdNativeSymbolsStateFile>
+      <_DdNativeSymbolsState>default</_DdNativeSymbolsState>
+      <!-- "slim" exactly when Mono was told to keep symbols, as the project was read: a setting
+           changed later (in a Directory.Build.targets) doesn't change what Mono does. The same
+           in every ABI. -->
+      <_DdNativeSymbolsState Condition="'$(_DdAotKeepsSymbols)' == 'true'">slim</_DdNativeSymbolsState>
+      <_DdNativeSymbolsPreviousState>default</_DdNativeSymbolsPreviousState>
+      <_DdNativeSymbolsPreviousState Condition="Exists('$(_DdNativeSymbolsStateFile)')">$([System.IO.File]::ReadAllText('$(_DdNativeSymbolsStateFile)').Trim())</_DdNativeSymbolsPreviousState>
+    </PropertyGroup>
+    <RemoveDir Directories="$(IntermediateLinkDir)"
+               Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND '$(IntermediateLinkDir)' != ''"
+               ContinueOnError="true" />
+    <Delete Files="$(_LinkSemaphore);$(_AndroidStampDirectory)_AndroidAot.stamp"
+            Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)'"
+            ContinueOnError="true" />
+    <!-- A reset can fail (a file in use). Turning the setting off, a leftover trimmer folder
+         counts. Turning it on, only PDBs left in it do: the trimmer writes the PDBs it keeps
+         again, but not the PDB of an assembly now built without one, and that stale PDB would
+         break Android's marshal methods rewriter. -->
+    <ItemGroup Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND '$(_DdNativeSymbolsState)' == 'slim' AND '$(IntermediateLinkDir)' != ''">
+      <_DdNativeSymbolsLeftoverPdb Include="$([MSBuild]::EnsureTrailingSlash('$(IntermediateLinkDir)'))**/*.pdb" />
+    </ItemGroup>
+    <!-- Turning the setting off, Mono only compiles again (stripping) when its stamp is gone or
+         its inputs changed. With the stamp left, it could reuse its unstripped libraries in this
+         very build, so the build stops, as with a missing llvm-strip, and the state isn't
+         recorded, so that no later build skips the reset. Not in debug-like mode, where the
+         libraries keep their symbols anyway. -->
+    <PropertyGroup>
+      <_DdNativeSymbolsResetFailed Condition="'$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND (('$(_DdNativeSymbolsState)' == 'default' AND '$(IntermediateLinkDir)' != '' AND Exists('$(IntermediateLinkDir)')) OR '@(_DdNativeSymbolsLeftoverPdb)' != '' OR Exists('$(_LinkSemaphore)') OR Exists('$(_AndroidStampDirectory)_AndroidAot.stamp'))">true</_DdNativeSymbolsResetFailed>
+      <_DdNativeSymbolsMonoStampLeft Condition="'$(_DdNativeSymbolsState)' == 'default' AND '$(_DdNativeSymbolsState)' != '$(_DdNativeSymbolsPreviousState)' AND '$(AndroidIncludeDebugSymbols)' != 'true' AND Exists('$(_AndroidStampDirectory)_AndroidAot.stamp')">true</_DdNativeSymbolsMonoStampLeft>
+    </PropertyGroup>
+    <Error Condition="'$(_DdNativeSymbolsMonoStampLeft)' == 'true'"
+           Text="Datadog: couldn't delete $(_AndroidStampDirectory)_AndroidAot.stamp after DatadogUploadAndroidNativeSymbols was turned off, so Mono might not compile again and the app would ship unstripped native libraries. Check that the file isn't read-only or in use, delete the obj folder and build again." />
+    <!-- No automatic retry of a failed reset. In a build for several ABIs, .NET Android's
+         post-trimming step runs once, in the outer build, and only runs again when the last
+         ABI's trimmer did: resetting one ABI alone, in a later build, leaves that ABI without
+         the files the step writes, and the build fails until obj is deleted. So the state is
+         recorded whether or not the reset worked (all ABIs then agree), and a failed reset asks
+         for obj to be deleted. -->
+    <Warning Condition="'$(_DdNativeSymbolsResetFailed)' == 'true'"
+             Text="Datadog: couldn't fully reset the trimmer's and Mono's output after DatadogUploadAndroidNativeSymbols changed ($(IntermediateLinkDir), $(_LinkSemaphore) or $(_AndroidStampDirectory)_AndroidAot.stamp couldn't be deleted). Delete the obj folder and build again." />
+    <!-- Recorded before the trimmer and Mono run. With the setting on, Mono makes unstripped
+         libraries: if the state can't be recorded, a later build with the setting off could see
+         no change and ship them, so the build stops. With it off, a failed write doesn't affect
+         this app, but the ABIs no longer agree: the build warns to delete obj first. -->
+    <WriteLinesToFile File="$(_DdNativeSymbolsStateFile)"
+                      Lines="$(_DdNativeSymbolsState)"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true"
+                      ContinueOnError="true" />
+    <PropertyGroup>
+      <_DdNativeSymbolsStateWriteFailed Condition="'$(MSBuildLastTaskResult)' == 'false'">true</_DdNativeSymbolsStateWriteFailed>
+    </PropertyGroup>
+    <Error Condition="'$(_DdNativeSymbolsState)' == 'slim' AND '$(_DdNativeSymbolsStateWriteFailed)' == 'true'"
+           Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is on; a later build with it off could ship unstripped native libraries. Check that the file isn't read-only or in use, delete the obj folder and build again." />
+    <Warning Condition="'$(_DdNativeSymbolsState)' != 'slim' AND '$(_DdNativeSymbolsStateWriteFailed)' == 'true' AND '$(_DdNativeSymbolsPreviousState)' != '$(_DdNativeSymbolsState)'"
+             Text="Datadog: couldn't record in $(_DdNativeSymbolsStateFile) that DatadogUploadAndroidNativeSymbols is off. This app isn't affected, but delete the obj folder before building again." />
+    <ItemGroup>
+      <FileWrites Include="$(_DdNativeSymbolsStateFile)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_DdAotLibraryPaths">
+    <PropertyGroup>
+      <_DdSlimAotDirectory>$(IntermediateOutputPath)dd_aot_slim\</_DdSlimAotDirectory>
+      <_DdLlvmStrip>$([MSBuild]::EnsureTrailingSlash('$(AndroidBinUtilsDirectory)'))llvm-strip</_DdLlvmStrip>
+      <_DdLlvmStrip Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_DdLlvmStrip).exe</_DdLlvmStrip>
+    </PropertyGroup>
+  </Target>
+
+  <!-- Stripped copies of Mono's output, remade only when Mono's output changed. -->
+  <Target Name="_DdStripAotLibraries"
+          DependsOnTargets="_DdNativeSymbolsMode;_DdAotLibraryPaths"
+          Condition="'$(_DdNativeSymbolsMode)' == 'slim' AND '@(_AotCompiledAssemblies)' != ''"
+          Inputs="@(_AotCompiledAssemblies)"
+          Outputs="@(_AotCompiledAssemblies->'$(_DdSlimAotDirectory)%(Filename)%(Extension)')">
+    <Error Condition="!Exists('$(_DdLlvmStrip)')"
+           Text="Datadog: llvm-strip was not found at $(_DdLlvmStrip), so the app's compiled C# libraries can't be slimmed; without it the app would ship them twice as big. Turn DatadogUploadAndroidNativeSymbols off for this build." />
+    <MakeDir Directories="$(_DdSlimAotDirectory)" />
+    <Exec Command="&quot;$(_DdLlvmStrip)&quot; --strip-all -o &quot;$(_DdSlimAotDirectory)%(_AotCompiledAssemblies.Filename)%(_AotCompiledAssemblies.Extension)&quot; &quot;%(_AotCompiledAssemblies.FullPath)&quot;" />
+  </Target>
+
+  <!-- Records, on each compiled C# library item handed back to the outer build, the full
+       library to upload, and points the packaging at the stripped copy (normal Release build).
+       .NET 10 hands the compiled libraries back in _AotResolvedFileToPublish (with marshal
+       methods, the Release default), .NET 9 in ResolvedFileToPublish: both are covered. -->
+  <Target Name="_DdPrepareAotLibrariesForUpload"
+          AfterTargets="_AndroidAot"
+          DependsOnTargets="_DdNativeSymbolsMode;_DdAotLibraryPaths;_DdStripAotLibraries"
+          Condition="('$(_DdNativeSymbolsRequested)' == 'true' OR '$(_DdAotKeepsSymbols)' == 'true') AND '$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <!-- Mono writes line tables only for assemblies whose PDB it found. -->
+      <_DdAotWithoutLines Condition="'$(TrimmerRemoveSymbols)' == 'true'">true</_DdAotWithoutLines>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_DdNativeSymbolsMode)' != ''">
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)"
+                             Condition="$([System.String]::Copy('%(ResolvedFileToPublish.ArchiveFileName)').StartsWith('libaot-'))"
+                             DatadogUnstripped="%(FullPath)"
+                             DatadogWithoutLines="$(_DdAotWithoutLines)" />
+      <_AotResolvedFileToPublish Update="@(_AotResolvedFileToPublish)"
+                                 Condition="$([System.String]::Copy('%(_AotResolvedFileToPublish.ArchiveFileName)').StartsWith('libaot-'))"
+                                 DatadogUnstripped="%(FullPath)"
+                                 DatadogWithoutLines="$(_DdAotWithoutLines)" />
+    </ItemGroup>
+    <!-- Normal Release build: the stripped copies replace Mono's output in the packaging. -->
+    <ItemGroup Condition="'$(_DdNativeSymbolsMode)' == 'slim'">
+      <_DdAotLibrary Include="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.DatadogUnstripped)' != ''" />
+      <ResolvedFileToPublish Remove="@(_DdAotLibrary)" />
+      <ResolvedFileToPublish Include="@(_DdAotLibrary->'$(_DdSlimAotDirectory)%(Filename)%(Extension)')" />
+      <_DdAotLibraryMarshal Include="@(_AotResolvedFileToPublish)" Condition="'%(_AotResolvedFileToPublish.DatadogUnstripped)' != ''" />
+      <_AotResolvedFileToPublish Remove="@(_DdAotLibraryMarshal)" />
+      <_AotResolvedFileToPublish Include="@(_DdAotLibraryMarshal->'$(_DdSlimAotDirectory)%(Filename)%(Extension)')" />
+      <FileWrites Include="@(_AotCompiledAssemblies->'$(_DdSlimAotDirectory)%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       Outer build: check 2, before packaging
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <!-- @(FrameworkNativeLibrary) is what the Android packaging gets the app's native libraries
+       from (.NET 9 and 10), right after this target. -->
+  <Target Name="_DdCheckPackagedAotLibraries"
+          AfterTargets="_IncludeNativeSystemLibraries"
+          DependsOnTargets="_DdNativeSymbolsMode;_DdAotLibraryPaths"
+          Condition="'$(_DdNativeSymbolsMode)' != '' AND '$(_ComputeFilesToPublishForRuntimeIdentifiers)' != 'true'">
+    <PropertyGroup>
+      <_DdPackagedAotChecked>true</_DdPackagedAotChecked>
+    </PropertyGroup>
+    <ItemGroup>
+      <_DdPackagedAotLibrary Include="@(FrameworkNativeLibrary)" Condition="$([System.String]::Copy('%(FrameworkNativeLibrary.ArchiveFileName)').StartsWith('libaot-'))" />
+      <_DdUnslimmedAotLibrary Include="@(_DdPackagedAotLibrary)" Condition="'%(_DdPackagedAotLibrary.DatadogUnstripped)' == ''" />
+      <_DdUnslimmedAotLibrary Include="@(_DdPackagedAotLibrary)" Condition="'$(_DdNativeSymbolsMode)' == 'slim' AND '%(_DdPackagedAotLibrary.DatadogUnstripped)' != '' AND '%(_DdPackagedAotLibrary.FullPath)' == '%(_DdPackagedAotLibrary.DatadogUnstripped)'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_DdNativeSymbolsProblem Condition="'@(_DdPackagedAotLibrary)' == ''">no compiled C# library was found among the app's native libraries</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsProblem)' == '' AND '@(_DdUnslimmedAotLibrary)' != ''">@(_DdUnslimmedAotLibrary->Count()) of the app's @(_DdPackagedAotLibrary->Count()) compiled C# libraries were not prepared for upload (the Android build changed)</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsBuildChanged Condition="'$(_DdNativeSymbolsProblem)' != ''">true</_DdNativeSymbolsBuildChanged>
+    </PropertyGroup>
+
+    <!-- What gets uploaded, after the publish: the full library of each packaged one. -->
+    <ItemGroup Condition="'$(_DdNativeSymbolsProblem)' == ''">
+      <_DdNativeSymbolsSource Include="@(_DdPackagedAotLibrary->'%(DatadogUnstripped)')" />
+    </ItemGroup>
+
+    <!-- Normal Release build, check failed: whatever the packaging gets is stripped now, into
+         copies, so the app keeps its size. Mono's output stays as it is: stripping it in place
+         would leave the next incremental build nothing to upload. -->
+    <PropertyGroup>
+      <_DdFallbackSlimDirectory>$(IntermediateOutputPath)dd_aot_slim_fallback\</_DdFallbackSlimDirectory>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_DdNativeSymbolsMode)' == 'slim' AND '@(_DdUnslimmedAotLibrary)' != ''">
+      <!-- One folder per original path: the same file name exists once per ABI. -->
+      <_DdUnslimmedAotLibrary Update="@(_DdUnslimmedAotLibrary)" DatadogFallbackSlim="$(_DdFallbackSlimDirectory)$([MSBuild]::StableStringHash('%(FullPath)'))\%(Filename)%(Extension)" />
+    </ItemGroup>
+    <Error Condition="'$(_DdNativeSymbolsMode)' == 'slim' AND '@(_DdUnslimmedAotLibrary)' != '' AND !Exists('$(_DdLlvmStrip)')"
+           Text="Datadog: llvm-strip was not found at $(_DdLlvmStrip), so the app's compiled C# libraries can't be slimmed; without it the app would ship them twice as big. Turn DatadogUploadAndroidNativeSymbols off for this build." />
+    <MakeDir Directories="@(_DdUnslimmedAotLibrary->'%(DatadogFallbackSlim)'->DirectoryName()->Distinct())"
+             Condition="'$(_DdNativeSymbolsMode)' == 'slim' AND '@(_DdUnslimmedAotLibrary)' != ''" />
+    <Exec Command="&quot;$(_DdLlvmStrip)&quot; --strip-all -o &quot;%(_DdUnslimmedAotLibrary.DatadogFallbackSlim)&quot; &quot;%(_DdUnslimmedAotLibrary.FullPath)&quot;"
+          Condition="'$(_DdNativeSymbolsMode)' == 'slim' AND '@(_DdUnslimmedAotLibrary)' != ''" />
+    <ItemGroup Condition="'$(_DdNativeSymbolsMode)' == 'slim' AND '@(_DdUnslimmedAotLibrary)' != ''">
+      <FrameworkNativeLibrary Remove="@(_DdUnslimmedAotLibrary)" />
+      <FrameworkNativeLibrary Include="@(_DdUnslimmedAotLibrary->'%(DatadogFallbackSlim)')" />
+      <FileWrites Include="@(_DdUnslimmedAotLibrary->'%(DatadogFallbackSlim)')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       Outer build: upload, after Publish
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <!-- Uploads the full compiled C# libraries of this build, under their APK names, keyed by
+       the build ID the app ships. Runs only with the setting on; results go into the symbol
+       upload summary (Datadog.Maui.targets). -->
+  <Target Name="DatadogUploadNdkSymbols"
+          AfterTargets="Publish"
+          DependsOnTargets="_DdNativeSymbolsMode;_DdCheckPackagedAndroidBuildId"
+          Condition="'$(DatadogUploadAndroidNativeSymbols)' == 'true' AND $(TargetFramework.Contains('-android'))">
+
+    <!-- Staging, recreated on every publish with the setting on: whatever happens below, an
+         earlier build's libraries are never uploaded (they would go up under this build's ID).
+         Run without a build (dotnet msbuild -t:DatadogUploadNdkSymbols, or a publish with
+         no build), the target uploads nothing and leaves what the last publish staged, for the
+         manual upload in SYMBOLS.md (done before building again). -->
+    <PropertyGroup>
+      <_DdNdkUploadDirectory>$(IntermediateOutputPath)dd_ndk_upload\</_DdNdkUploadDirectory>
+      <_DdNdkUploadListFile>$(IntermediateOutputPath)dd_ndk_upload.files</_DdNdkUploadListFile>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_DdNdkUploadDirectory)" Condition="'$(_DdBuildIdDecided)' == 'true'" ContinueOnError="true" />
+    <Delete Files="$(_DdNdkUploadListFile)" Condition="'$(_DdBuildIdDecided)' == 'true'" ContinueOnError="true" />
+
+    <!-- The first reason that applies, if any, keeps the libraries from being uploaded. -->
+    <PropertyGroup>
+      <_DdNativeSymbolsSkipReason>$(_DdNativeSymbolsOffReason)</_DdNativeSymbolsSkipReason>
+      <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsCliProblem)' != ''">$(_DdNativeSymbolsCliProblem)</_DdNativeSymbolsSkipReason>
+      <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdBuildIdDecided)' != 'true'">this build didn't decide the app's build ID (no build ran)</_DdNativeSymbolsSkipReason>
+      <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdAndroidBuildIdShipped)' != 'true'">no build ID shipped: $(_DdBuildIdSkipReason)</_DdNativeSymbolsSkipReason>
+      <_DdNativeSymbolsSkipReason Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdCanUpload)' != 'true'">datadog-ci or DATADOG_API_KEY is missing</_DdNativeSymbolsSkipReason>
+      <!-- Check 2 never ran: the Android build no longer has the step it hooks. -->
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsProblem)' == '' AND '$(_DdPackagedAotChecked)' != 'true'">the SDK couldn't check the app's packaged C# libraries (the Android build changed)</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsBuildChanged Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdPackagedAotChecked)' != 'true'">true</_DdNativeSymbolsBuildChanged>
+      <!-- Skipped anyway: a problem found before packaging is no failure of an upload that
+           wasn't to run (the app still got stripped copies). -->
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsSkipReason)' != ''"></_DdNativeSymbolsProblem>
+    </PropertyGroup>
+
+    <!-- Settings that keep the opt-in from doing anything; an old datadog-ci too, including one
+         that keeps the build ID from shipping (no jvm-mappings). -->
+    <Warning Condition="'$(_DdNativeSymbolsOffReason)' != '' OR '$(_DdNativeSymbolsCliProblem)' != '' OR ('$(_DdAndroidBuildIdShipped)' != 'true' AND $(_DdBuildIdSkipReason.Contains('upgrade it')))"
+             Text="Datadog: no Android native symbols uploaded: $(_DdNativeSymbolsSkipReason). Native crashes in C# code won't show C# methods and lines." />
+
+    <!-- Apps installed from Google Play: Play builds the APKs it installs from the AAB, and on
+         Android 6 and later usually leaves the native libraries uncompressed in them, so that
+         Android loads them from inside the APK. Crash frames in Mono's compiled C# libraries
+         loaded that way name the APK instead of the library, and can't be symbolicated. The
+         app's bundle configuration decides (uncompressNativeLibraries off: stored compressed,
+         extracted at install under their own names); the SDK leaves it to the customer, as it
+         makes the installed app bigger. Checked in the AAB this build made, whatever set it
+         there, and only warned about: the upload goes on (the APKs .NET builds store the
+         libraries compressed). Android builds an AAB only when AndroidPackageFormat is aab;
+         otherwise an AAB in the publish folder is an earlier build's, which publishing copies
+         again from the build output. Uses the package name of _DdCheckPackagedAndroidBuildId,
+         which ran (the build ID shipped). -->
+    <PropertyGroup>
+      <_DdNativeSymbolsAab Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(AndroidPackageFormat)' == 'aab' AND '$(_DdPackageName)' != '' AND Exists('$(PublishDir)$(_DdPackageName)-Signed.aab')">$(PublishDir)$(_DdPackageName)-Signed.aab</_DdNativeSymbolsAab>
+    </PropertyGroup>
+    <Exec Command="dotnet exec &quot;$(_DdDebugIdManifestGeneratorDll)&quot; --check-bundle-config &quot;$(_DdNativeSymbolsAab)&quot;"
+          Condition="'$(_DdNativeSymbolsAab)' != ''"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="_DdBundleConfigCheckExitCode" />
+    </Exec>
+    <Warning Condition="'$(_DdBundleConfigCheckExitCode)' == '2'"
+             Text="Datadog: native crashes in C# code won't show C# methods and lines in apps installed from Google Play: the APKs Play builds from $(_DdNativeSymbolsAab) leave the native libraries uncompressed (on Android 6 and later), and Android loads them from inside the APK. Turn off uncompressNativeLibraries (&quot;enabled&quot;: false) in the app's bundle configuration (AndroidBundleConfigurationFile, see SYMBOLS.md); if you ship this AAB, publish again and upload the new AAB instead. This warning doesn't stop the native symbols upload (APKs from dotnet publish aren't affected)." />
+    <Warning Condition="'$(_DdBundleConfigCheckExitCode)' != '' AND '$(_DdBundleConfigCheckExitCode)' != '0' AND '$(_DdBundleConfigCheckExitCode)' != '2'"
+             Text="Datadog: couldn't check whether the APKs Google Play builds from $(_DdNativeSymbolsAab) leave the native libraries uncompressed (see the lines above). If they do, native crashes in C# code won't show C# methods and lines in apps installed from Google Play: see SYMBOLS.md." />
+
+    <!-- One folder per ABI, each library under the name crash frames show (its APK name), so
+         names never collide across ABIs. If the folder an earlier publish staged couldn't be
+         removed (a library in use), nothing is staged: datadog-ci uploads the whole folder, so
+         its libraries would go up under this build's ID. -->
+    <PropertyGroup>
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsProblem)' == '' AND Exists('$(_DdNdkUploadDirectory)')">the staging folder of an earlier publish ($(_DdNdkUploadDirectory)) couldn't be removed</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsCanStage Condition="'$(_DdNativeSymbolsSkipReason)' == '' AND '$(_DdNativeSymbolsProblem)' == ''">true</_DdNativeSymbolsCanStage>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_DdNativeSymbolsCanStage)' == 'true'">
+      <_DdNativeSymbolsSource Update="@(_DdNativeSymbolsSource)" DatadogAbi="%(RuntimeIdentifier)" />
+      <_DdNativeSymbolsSource Update="@(_DdNativeSymbolsSource)" Condition="'%(RuntimeIdentifier)' == 'android-arm64'" DatadogAbi="arm64-v8a" />
+      <_DdNativeSymbolsSource Update="@(_DdNativeSymbolsSource)" Condition="'%(RuntimeIdentifier)' == 'android-arm'" DatadogAbi="armeabi-v7a" />
+      <_DdNativeSymbolsSource Update="@(_DdNativeSymbolsSource)" Condition="'%(RuntimeIdentifier)' == 'android-x64'" DatadogAbi="x86_64" />
+      <_DdNativeSymbolsSource Update="@(_DdNativeSymbolsSource)" Condition="'%(RuntimeIdentifier)' == 'android-x86'" DatadogAbi="x86" />
+      <_DdNativeSymbolsStaged Include="@(_DdNativeSymbolsSource->'$(_DdNdkUploadDirectory)%(DatadogAbi)\%(ArchiveFileName)')" />
+      <_DdNativeSymbolsWithoutLines Include="@(_DdNativeSymbolsSource)" Condition="'%(_DdNativeSymbolsSource.DatadogWithoutLines)' == 'true'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_DdNativeSymbolsSource)"
+          DestinationFiles="@(_DdNativeSymbolsStaged)"
+          Condition="'$(_DdNativeSymbolsCanStage)' == 'true'"
+          ContinueOnError="true">
+      <Output TaskParameter="CopiedFiles" ItemName="_DdNativeSymbolsCopied" />
+    </Copy>
+    <PropertyGroup Condition="'$(_DdNativeSymbolsCanStage)' == 'true'">
+      <_DdNativeSymbolsStagedCount>@(_DdNativeSymbolsStaged->Count())</_DdNativeSymbolsStagedCount>
+      <_DdNativeSymbolsProblem Condition="'@(_DdNativeSymbolsCopied->Count())' != '$(_DdNativeSymbolsStagedCount)'">copying the compiled C# libraries for upload failed</_DdNativeSymbolsProblem>
+    </PropertyGroup>
+
+    <!-- Check 1: every library still has its symbol table (the Android build would otherwise
+         have stripped it). Exit codes: 0 = all of them, some with line information; 3 = all of
+         them, none with line information; 2 = not all (listed above); anything else = the
+         check failed. -->
+    <WriteLinesToFile File="$(_DdNdkUploadListFile)"
+                      Lines="@(_DdNativeSymbolsStaged->'%(FullPath)')"
+                      Overwrite="true"
+                      Condition="'$(_DdNativeSymbolsCanStage)' == 'true' AND '$(_DdNativeSymbolsProblem)' == ''"
+                      ContinueOnError="true" />
+    <!-- A list that can't be written (a file in use) is a failed check, not a failed build. -->
+    <PropertyGroup Condition="'$(_DdNativeSymbolsCanStage)' == 'true' AND '$(_DdNativeSymbolsProblem)' == '' AND '$(MSBuildLastTaskResult)' == 'false'">
+      <_DdNativeSymbolsProblem>writing the list of libraries to check ($(_DdNdkUploadListFile)) failed</_DdNativeSymbolsProblem>
+    </PropertyGroup>
+    <Exec Command="dotnet exec &quot;$(_DdDebugIdManifestGeneratorDll)&quot; --check-native-symbols &quot;@$(_DdNdkUploadListFile)&quot;"
+          Condition="'$(_DdNativeSymbolsCanStage)' == 'true' AND '$(_DdNativeSymbolsProblem)' == ''"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="_DdNativeSymbolsCheckExitCode" />
+    </Exec>
+    <PropertyGroup Condition="'$(_DdNativeSymbolsCheckExitCode)' != ''">
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsCheckExitCode)' == '2'">the compiled C# libraries have no symbols (see the lines above; the Android build stripped them)</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsBuildChanged Condition="'$(_DdNativeSymbolsCheckExitCode)' == '2'">true</_DdNativeSymbolsBuildChanged>
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsCheckExitCode)' != '0' AND '$(_DdNativeSymbolsCheckExitCode)' != '2' AND '$(_DdNativeSymbolsCheckExitCode)' != '3'">checking the compiled C# libraries for symbols failed (exit $(_DdNativeSymbolsCheckExitCode))</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsCheckPassed Condition="'$(_DdNativeSymbolsCheckExitCode)' == '0' OR '$(_DdNativeSymbolsCheckExitCode)' == '3'">true</_DdNativeSymbolsCheckPassed>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_DdNativeSymbolsCheckExitCode)' == '3'">
+      <_DdNativeSymbolsWithoutLines Include="@(_DdNativeSymbolsSource)" />
+    </ItemGroup>
+
+    <!-- The Android build no longer works the way the SDK relies on (most likely a newer .NET
+         workload), so the SDK can't keep the libraries' symbols. Android's debug-like mode keeps
+         them without the SDK's help, at a cost; not suggested when the app already builds that
+         way, nor for failures that have nothing to do with the Android build. -->
+    <Warning Condition="'$(_DdNativeSymbolsBuildChanged)' == 'true' AND '$(_DdNativeSymbolsProblem)' != '' AND '$(_DdNativeSymbolsMode)' == 'slim'"
+             Text="Datadog: the SDK can't keep the symbols of the app's compiled C# libraries with this Android build ($(_DdNativeSymbolsProblem)). To upload native symbols anyway, build in Android's debug-like mode, with -p:AndroidIncludeDebugSymbols=true -p:TrimmerRemoveSymbols=false on the command line; it makes the app bigger and slower to start (see SYMBOLS.md)." />
+
+    <Message Importance="high"
+             Text="Datadog: Uploading $(_DdNativeSymbolsStagedCount) Android native libraries staged in $(_DdNdkUploadDirectory), keyed by build ID $(_DdAndroidBuildId)"
+             Condition="'$(_DdNativeSymbolsCheckPassed)' == 'true'" />
+
+    <!-- The folder with forward slashes, as for the Portable PDB upload (dd-sdk-maui#97).
+         IgnoreStandardErrorWarningFormat and the captured output: see DatadogUploadDsym.
+         ndk-symbols upload exits 0 when an upload failed or a file was skipped, and prints
+         its own line "Native libraries: N uploaded, M skipped, K failed." before the command
+         summaries listed at DatadogUploadPortablePdb. -->
+    <PropertyGroup>
+      <_DdNdkUploadArgument>$(_DdNdkUploadDirectory.Replace('\', '/'))</_DdNdkUploadArgument>
+    </PropertyGroup>
+    <Exec Command="datadog-ci ndk-symbols upload &quot;$(_DdNdkUploadArgument)&quot; --build-id &quot;$(_DdAndroidBuildId)&quot;"
+          Condition="'$(_DdNativeSymbolsCheckPassed)' == 'true'"
+          EnvironmentVariables="$(_DdUploadEnv)"
+          ConsoleToMSBuild="true"
+          IgnoreStandardErrorWarningFormat="true"
+          IgnoreExitCode="true"
+          ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="_DdNativeSymbolsUploadExitCode" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_DdNativeSymbolsUploadOutput" />
+    </Exec>
+
+    <PropertyGroup Condition="'$(_DdNativeSymbolsUploadExitCode)' == '0'">
+      <_DdNativeSymbolsUploadText>@(_DdNativeSymbolsUploadOutput, ' | ')</_DdNativeSymbolsUploadText>
+      <_DdNativeSymbolsUploadedCount>$([System.Text.RegularExpressions.Regex]::Match($(_DdNativeSymbolsUploadText), 'Uploaded symbol (\d+) files? in').Groups[1].Value)</_DdNativeSymbolsUploadedCount>
+
+      <_DdNativeSymbolsProblem Condition="$(_DdNativeSymbolsUploadText.Contains('No actions were taken'))">datadog-ci found none of the $(_DdNativeSymbolsStagedCount) staged libraries in $(_DdNdkUploadArgument)</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsProblem Condition="$(_DdNativeSymbolsUploadText.Contains('Some symbol files have been skipped'))">datadog-ci skipped some libraries</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsProblem Condition="$(_DdNativeSymbolsUploadText.Contains('Some symbol files may not been uploaded'))">some library uploads failed</_DdNativeSymbolsProblem>
+      <_DdNativeSymbolsProblem Condition="'$(_DdNativeSymbolsProblem)' == '' AND '$(_DdNativeSymbolsUploadedCount)' != '' AND '$(_DdNativeSymbolsUploadedCount)' != '$(_DdNativeSymbolsStagedCount)'">datadog-ci uploaded $(_DdNativeSymbolsUploadedCount) of $(_DdNativeSymbolsStagedCount) staged libraries</_DdNativeSymbolsProblem>
+
+      <_DdNativeSymbolsUploadUnverified Condition="'$(_DdNativeSymbolsProblem)' == '' AND '$(_DdNativeSymbolsUploadedCount)' == ''">true</_DdNativeSymbolsUploadUnverified>
+    </PropertyGroup>
+
+    <!-- Names without lines: the trimmer removed the PDBs Mono reads lines from, or no library
+         has line information at all. In debug-like mode that's the customer's
+         TrimmerRemoveSymbols; otherwise the Android build changed. -->
+    <Warning Condition="'@(_DdNativeSymbolsWithoutLines)' != '' AND '$(_DdNativeSymbolsMode)' == 'public' AND '$(_DdNativeSymbolsUploadExitCode)' == '0'"
+             Text="Datadog: the app's compiled C# libraries have no line information, because the trimmer removed the PDBs: native crash frames will show C# methods without files and lines. Build with -p:TrimmerRemoveSymbols=false as well." />
+    <Warning Condition="'@(_DdNativeSymbolsWithoutLines)' != '' AND '$(_DdNativeSymbolsMode)' == 'slim' AND '$(_DdNativeSymbolsUploadExitCode)' == '0'"
+             Text="Datadog: the app's compiled C# libraries have no line information: native crash frames will show C# methods without files and lines. Mono only writes lines for assemblies it has a portable PDB for: check the project builds them (DebugType portable)." />
+
+    <PropertyGroup>
+      <_DdUploadFailed Condition="'$(_DdNativeSymbolsProblem)' != ''">true</_DdUploadFailed>
+      <_DdUploadFailed Condition="'$(_DdNativeSymbolsUploadExitCode)' != '' AND '$(_DdNativeSymbolsUploadExitCode)' != '0'">true</_DdUploadFailed>
+    </PropertyGroup>
+  </Target>
+
+</Project>
