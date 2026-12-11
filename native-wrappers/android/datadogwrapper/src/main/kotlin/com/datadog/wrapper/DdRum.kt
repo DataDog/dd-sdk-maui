@@ -229,10 +229,13 @@ class DdRum {
                 // reads it to report the view's `trace_sample_rate`.
                 // Clamped like the C# tracker and the native RateBasedSampler, so the view reports
                 // the rate traces are actually sampled at.
+                // Published only when first-party hosts are set, as on iOS: without them C# traces
+                // nothing, and the write would also override the rate other tracers (e.g. WebView)
+                // report under the same key.
                 val resourceTraceSampleRate = (configuration["resourceTraceSampleRate"] as? Number)
                     ?.toFloat()?.coerceIn(0f, 100f)
                 val sdkCore = Datadog.getInstance() as? FeatureSdkCore
-                if (resourceTraceSampleRate != null && sdkCore != null) {
+                if (DatadogWrapper.hasFirstPartyHosts && resourceTraceSampleRate != null && sdkCore != null) {
                     // The core drops context writes to unregistered features, so register a no-op
                     // stand-in when Trace isn't enabled. DdTrace.enableTrace carries the rate over
                     // when the real Trace feature replaces the stand-in along with its context.

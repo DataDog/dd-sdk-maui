@@ -52,6 +52,15 @@ namespace Datadog.Maui
         }
 
         internal static DdSdkConfiguration? Configuration { get; private set; }
+
+        /// <summary>
+        /// Copy of <see cref="DdSdkConfiguration.FirstPartyHosts"/> taken at <see cref="Initialize"/>,
+        /// the list the native SDKs were given. The C# resource tracker reads this rather than the
+        /// caller's (mutable) configuration, so hosts added after initialization can't make it trace
+        /// requests the native layer doesn't know about (e.g. Android's view trace-rate gate).
+        /// </summary>
+        internal static List<FirstPartyHost>? FirstPartyHosts { get; private set; }
+
         internal static INativeBridge? testBridge;
         private static readonly ConcurrentDictionary<string, object> _globalAttributes = new();
         private static readonly object _userInfoLock = new();
@@ -62,6 +71,13 @@ namespace Datadog.Maui
         public static bool Initialize(DdSdkConfiguration config)
         {
             Configuration = config;
+            FirstPartyHosts = config.FirstPartyHosts?
+                .Select(h => new FirstPartyHost
+                {
+                    Match = h.Match,
+                    HeaderTypes = new List<TracingHeaderType>(h.HeaderTypes ?? new List<TracingHeaderType>()),
+                })
+                .ToList();
             InternalLog.Verbosity = config.Verbosity;
 
             // Convert enums to lowercase strings for native bridge
@@ -87,9 +103,9 @@ namespace Datadog.Maui
 
             // Convert first-party hosts to a flat dictionary: host -> comma-separated header types
             Dictionary<string, object>? firstPartyHosts = null;
-            if (config.FirstPartyHosts != null && config.FirstPartyHosts.Count > 0)
+            if (FirstPartyHosts != null && FirstPartyHosts.Count > 0)
             {
-                firstPartyHosts = BuildFirstPartyHostsDictionary(config.FirstPartyHosts);
+                firstPartyHosts = BuildFirstPartyHostsDictionary(FirstPartyHosts);
             }
 
             var sdkInitialized = false;
@@ -847,16 +863,41 @@ namespace Datadog.Maui
         /// Converts a list of FirstPartyHost into a flat dictionary
         /// where keys are host matches and values are comma-separated header type strings.
         /// e.g. { "api.example.com": "datadog,tracecontext", "cdn.example.com": "b3" }
+        ///
+        /// Entries with the same Match are merged (union of header types) and blank
+        /// matches are skipped, mirroring FirstPartyHostMatcher so the native layer
+        /// sees the same effective hosts the managed resource tracker traces.
         /// </summary>
         internal static Dictionary<string, object> BuildFirstPartyHostsDictionary(
             List<FirstPartyHost> hosts)
         {
-            var dict = new Dictionary<string, object>();
+            var merged = new Dictionary<string, List<TracingHeaderType>>();
             foreach (var host in hosts)
             {
-                var headerTypes = string.Join(",",
-                    host.HeaderTypes.Select(ConvertTracingHeaderType));
-                dict[host.Match] = headerTypes;
+                if (string.IsNullOrWhiteSpace(host.Match))
+                {
+                    continue;
+                }
+
+                if (!merged.TryGetValue(host.Match, out var types))
+                {
+                    types = new List<TracingHeaderType>();
+                    merged[host.Match] = types;
+                }
+
+                foreach (var type in host.HeaderTypes)
+                {
+                    if (!types.Contains(type))
+                    {
+                        types.Add(type);
+                    }
+                }
+            }
+
+            var dict = new Dictionary<string, object>(merged.Count);
+            foreach (var (match, types) in merged)
+            {
+                dict[match] = string.Join(",", types.Select(ConvertTracingHeaderType));
             }
             return dict;
         }
