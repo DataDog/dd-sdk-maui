@@ -106,8 +106,8 @@
        private names (.NET 9 and 10); if they change, check 1 or 2 catches the result.
        Every ABI resets together: .NET Android needs the trimmed assemblies of all ABIs to match
        (GenerateJavaStubs fails otherwise, XAGJS7009). So this runs in every ABI's build, also
-       one the app doesn't AOT-compile, and follows the setting as requested, not the mode
-       that applies to that ABI. -->
+       one the app doesn't AOT-compile, and follows what Mono was told to do (the same in every
+       ABI), not the mode that applies to that ABI. -->
   <Target Name="_DdSyncNativeSymbolsState"
           BeforeTargets="_RunILLink;_AndroidAotCompilation"
           DependsOnTargets="_DdNativeSymbolsMode"
@@ -115,9 +115,10 @@
     <PropertyGroup>
       <_DdNativeSymbolsStateFile>$(IntermediateOutputPath)dd_native_symbols.state</_DdNativeSymbolsStateFile>
       <_DdNativeSymbolsState>default</_DdNativeSymbolsState>
-      <!-- "slim" when Mono was told to keep symbols as the project was read (even if a setting
-           changed later, in a Directory.Build.targets), or when the setting is requested now. -->
-      <_DdNativeSymbolsState Condition="'$(_DdAotKeepsSymbols)' == 'true' OR ('$(_DdNativeSymbolsRequested)' == 'true' AND '$(DatadogUploadSymbols)' == 'true')">slim</_DdNativeSymbolsState>
+      <!-- "slim" exactly when Mono was told to keep symbols, as the project was read: a setting
+           changed later (in a Directory.Build.targets) doesn't change what Mono does. The same
+           in every ABI. -->
+      <_DdNativeSymbolsState Condition="'$(_DdAotKeepsSymbols)' == 'true'">slim</_DdNativeSymbolsState>
       <_DdNativeSymbolsPreviousState>default</_DdNativeSymbolsPreviousState>
       <_DdNativeSymbolsPreviousState Condition="Exists('$(_DdNativeSymbolsStateFile)')">$([System.IO.File]::ReadAllText('$(_DdNativeSymbolsStateFile)').Trim())</_DdNativeSymbolsPreviousState>
     </PropertyGroup>

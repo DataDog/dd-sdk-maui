@@ -456,6 +456,20 @@ public sealed class AndroidNativeSymbolsTargetTests : IDisposable
         Assert.Equal(Outcome.NoSymbolTable, result.Packaged("App"));
     }
 
+    [UnixTheory]
+    [InlineData("<DatadogUploadAndroidNativeSymbols>true</DatadogUploadAndroidNativeSymbols>", false, true)]
+    [InlineData("<DatadogUploadSymbols>true</DatadogUploadSymbols>", true, false)]
+    public void UploadsOnceTheSettingsAreMovedWhereMonoSeesThem(string lateProperties, bool native, bool uploadSymbols)
+    {
+        // Set too late first (Mono strips), then moved to the project or the command line, as the
+        // warning says: Mono has to compile again, or there would be no symbols to upload.
+        Publish(native: native, uploadSymbols: uploadSymbols, lateProperties: lateProperties);
+        var moved = Publish();
+        Assert.Equal(["[]", "[False]"], moved.AotStripSettings);
+        Assert.NotNull(moved.NdkArgs);
+        Assert.Equal(Outcome.HasSymbols, NativeSymbolsChecker.Check(moved.StagedLibrary("App")));
+    }
+
     [UnixFact]
     public void NeverLeavesAnEarlierBuildsLibrariesStaged()
     {
