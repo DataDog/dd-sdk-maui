@@ -847,16 +847,41 @@ namespace Datadog.Maui
         /// Converts a list of FirstPartyHost into a flat dictionary
         /// where keys are host matches and values are comma-separated header type strings.
         /// e.g. { "api.example.com": "datadog,tracecontext", "cdn.example.com": "b3" }
+        ///
+        /// Entries with the same Match are merged (union of header types) and blank
+        /// matches are skipped, mirroring FirstPartyHostMatcher so the native layer
+        /// sees the same effective hosts the managed resource tracker traces.
         /// </summary>
         internal static Dictionary<string, object> BuildFirstPartyHostsDictionary(
             List<FirstPartyHost> hosts)
         {
-            var dict = new Dictionary<string, object>();
+            var merged = new Dictionary<string, List<TracingHeaderType>>();
             foreach (var host in hosts)
             {
-                var headerTypes = string.Join(",",
-                    host.HeaderTypes.Select(ConvertTracingHeaderType));
-                dict[host.Match] = headerTypes;
+                if (string.IsNullOrWhiteSpace(host.Match))
+                {
+                    continue;
+                }
+
+                if (!merged.TryGetValue(host.Match, out var types))
+                {
+                    types = new List<TracingHeaderType>();
+                    merged[host.Match] = types;
+                }
+
+                foreach (var type in host.HeaderTypes)
+                {
+                    if (!types.Contains(type))
+                    {
+                        types.Add(type);
+                    }
+                }
+            }
+
+            var dict = new Dictionary<string, object>(merged.Count);
+            foreach (var (match, types) in merged)
+            {
+                dict[match] = string.Join(",", types.Select(ConvertTracingHeaderType));
             }
             return dict;
         }

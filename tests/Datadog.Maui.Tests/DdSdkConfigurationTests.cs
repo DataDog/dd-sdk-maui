@@ -312,6 +312,45 @@ public class DdSdkConfigurationTests : IDisposable
     }
 
     [Fact]
+    public void Initialize_WithDuplicateFirstPartyHosts_MergesHeaderTypes()
+    {
+        DdSdk.Initialize(new DdSdkConfiguration
+        {
+            ClientToken = "pub-token",
+            Environment = "test",
+            FirstPartyHosts = new List<FirstPartyHost>
+            {
+                new() { Match = "api.example.com", HeaderTypes = new List<TracingHeaderType> { TracingHeaderType.Datadog } },
+                new() { Match = "api.example.com", HeaderTypes = new List<TracingHeaderType> { TracingHeaderType.TraceContext, TracingHeaderType.Datadog } },
+                new() { Match = "api.example.com", HeaderTypes = new List<TracingHeaderType>() }
+            }
+        });
+
+        Assert.NotNull(bridge.FirstPartyHosts);
+        Assert.Single(bridge.FirstPartyHosts!);
+        Assert.Equal("datadog,tracecontext", bridge.FirstPartyHosts["api.example.com"]);
+    }
+
+    [Fact]
+    public void Initialize_WithBlankFirstPartyHostMatch_SkipsEntry()
+    {
+        DdSdk.Initialize(new DdSdkConfiguration
+        {
+            ClientToken = "pub-token",
+            Environment = "test",
+            FirstPartyHosts = new List<FirstPartyHost>
+            {
+                new() { Match = "  ", HeaderTypes = new List<TracingHeaderType> { TracingHeaderType.Datadog } },
+                new() { Match = "api.example.com", HeaderTypes = new List<TracingHeaderType> { TracingHeaderType.B3 } }
+            }
+        });
+
+        Assert.NotNull(bridge.FirstPartyHosts);
+        Assert.Single(bridge.FirstPartyHosts!);
+        Assert.Equal("b3", bridge.FirstPartyHosts["api.example.com"]);
+    }
+
+    [Fact]
     public void Initialize_WithoutFirstPartyHosts_PassesNullToNative()
     {
         DdSdk.Initialize(new DdSdkConfiguration
