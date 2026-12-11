@@ -191,4 +191,52 @@ public class DdAutoResourceTrackerTracingTests : IDisposable
         Assert.False(attributes.ContainsKey("_dd.rule_psr"));
         Assert.False(attributes.ContainsKey("_dd.trace_id"));
     }
+
+    // ── Hosts are the ones the native SDKs were initialized with ──────────────
+
+    [Fact]
+    public void TrackedRequest_HostAddedAfterInitialize_IsNotTraced()
+    {
+        // The native SDKs never see hosts added after Initialize (Android would then not report
+        // the view's trace_sample_rate), so the C# tracker must not trace them either.
+        var config = new DdSdkConfiguration
+        {
+            ClientToken = "fake-token",
+            Environment = "test",
+            Site = DatadogSite.Us1,
+        };
+        DdSdk.Initialize(config);
+        config.FirstPartyHosts = new List<FirstPartyHost>
+        {
+            new() { Match = FirstPartyHost, HeaderTypes = new List<TracingHeaderType> { TracingHeaderType.Datadog } },
+        };
+        var tracker = new DdAutoResourceTracker(100.0, 100.0);
+
+        var attributes = TrackRequest(tracker);
+
+        Assert.False(attributes.ContainsKey("_dd.trace_id"));
+    }
+
+    [Fact]
+    public void TrackedRequest_HostListMutatedAfterInitialize_UsesInitializeTimeHosts()
+    {
+        var hosts = new List<FirstPartyHost>
+        {
+            new() { Match = FirstPartyHost, HeaderTypes = new List<TracingHeaderType> { TracingHeaderType.Datadog } },
+        };
+        DdSdk.Initialize(new DdSdkConfiguration
+        {
+            ClientToken = "fake-token",
+            Environment = "test",
+            Site = DatadogSite.Us1,
+            FirstPartyHosts = hosts,
+        });
+        hosts[0].HeaderTypes.Clear();
+        hosts.Clear();
+        var tracker = new DdAutoResourceTracker(100.0, 100.0);
+
+        var attributes = TrackRequest(tracker);
+
+        Assert.True(attributes.ContainsKey("_dd.trace_id"));
+    }
 }

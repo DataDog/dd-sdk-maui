@@ -43,7 +43,8 @@ namespace Datadog.Maui.AutoTracking
         {
             ResourceTraceSampleRate = Math.Clamp(resourceTraceSampleRate, 0.0, 100.0);
             SessionSampleRate = Math.Clamp(sessionSampleRate, 0.0, 100.0);
-            _hostMatcher = new FirstPartyHostMatcher(DdSdk.Configuration?.FirstPartyHosts);
+            // The snapshot taken at DdSdk.Initialize, so this matches the hosts the native SDKs got.
+            _hostMatcher = new FirstPartyHostMatcher(DdSdk.FirstPartyHosts);
         }
 
         /// <summary>

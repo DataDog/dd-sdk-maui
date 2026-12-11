@@ -52,6 +52,15 @@ namespace Datadog.Maui
         }
 
         internal static DdSdkConfiguration? Configuration { get; private set; }
+
+        /// <summary>
+        /// Copy of <see cref="DdSdkConfiguration.FirstPartyHosts"/> taken at <see cref="Initialize"/>,
+        /// the list the native SDKs were given. The C# resource tracker reads this rather than the
+        /// caller's (mutable) configuration, so hosts added after initialization can't make it trace
+        /// requests the native layer doesn't know about (e.g. Android's view trace-rate gate).
+        /// </summary>
+        internal static List<FirstPartyHost>? FirstPartyHosts { get; private set; }
+
         internal static INativeBridge? testBridge;
         private static readonly ConcurrentDictionary<string, object> _globalAttributes = new();
         private static readonly object _userInfoLock = new();
@@ -62,6 +71,13 @@ namespace Datadog.Maui
         public static bool Initialize(DdSdkConfiguration config)
         {
             Configuration = config;
+            FirstPartyHosts = config.FirstPartyHosts?
+                .Select(h => new FirstPartyHost
+                {
+                    Match = h.Match,
+                    HeaderTypes = new List<TracingHeaderType>(h.HeaderTypes ?? new List<TracingHeaderType>()),
+                })
+                .ToList();
             InternalLog.Verbosity = config.Verbosity;
 
             // Convert enums to lowercase strings for native bridge
@@ -87,9 +103,9 @@ namespace Datadog.Maui
 
             // Convert first-party hosts to a flat dictionary: host -> comma-separated header types
             Dictionary<string, object>? firstPartyHosts = null;
-            if (config.FirstPartyHosts != null && config.FirstPartyHosts.Count > 0)
+            if (FirstPartyHosts != null && FirstPartyHosts.Count > 0)
             {
-                firstPartyHosts = BuildFirstPartyHostsDictionary(config.FirstPartyHosts);
+                firstPartyHosts = BuildFirstPartyHostsDictionary(FirstPartyHosts);
             }
 
             var sdkInitialized = false;
