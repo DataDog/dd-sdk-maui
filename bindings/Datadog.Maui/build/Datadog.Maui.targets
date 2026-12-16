@@ -67,6 +67,15 @@
   <!-- Android native symbols of the compiled C# code, opt-in (RUM-20516). -->
   <Import Project="Datadog.Maui.AndroidNativeSymbols.targets" />
 
+  <!-- iOS on Mono (.NET 9/10), device builds: export Mono's mono_jit_info_table_find and
+       mono_domain_get from the app, so dd-sdk-ios crash reporting lets Mono turn managed null
+       accesses into NullReferenceExceptions before reporting a crash (RUM-20652). Mono is
+       linked statically on device, and only the symbols in the app's export list are exported. -->
+  <ItemGroup Condition="'$(UseMonoRuntime)' != 'false' AND $(RuntimeIdentifier.StartsWith('ios-'))">
+    <ReferenceNativeSymbol Include="mono_jit_info_table_find" SymbolType="Function" />
+    <ReferenceNativeSymbol Include="mono_domain_get" SymbolType="Function" />
+  </ItemGroup>
+
   <!-- Defaults -->
   <PropertyGroup>
     <DatadogUploadSymbols Condition="'$(DatadogUploadSymbols)' == ''">false</DatadogUploadSymbols>
