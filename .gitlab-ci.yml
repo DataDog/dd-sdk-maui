@@ -89,6 +89,13 @@ build:example-ios-net10:
   needs: [build:sdk]
   timeout: 15m
   script:
+    - |
+      for xcode_app in /Applications/Xcode_27.3*.app /Applications/Xcode-27.3*.app; do
+        if [ -d "$xcode_app/Contents/Developer" ]; then
+          export DEVELOPER_DIR="$xcode_app/Contents/Developer"
+          break
+        fi
+      done
     - cd example
     - ./build.sh --ios --net10
 

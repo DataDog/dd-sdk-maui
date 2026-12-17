@@ -205,16 +205,23 @@ check_dotnet() {
 
     local sdks
     sdks=$(dotnet --list-sdks 2>/dev/null || true)
+    # Match stable SDK versions only to align with global.json ("allowPrerelease": false)
     local sdk11
-    sdk11=$(echo "$sdks" | awk '$1 ~ /^11\.0\./ {print $1}' | tail -n1)
+    sdk11=$(echo "$sdks" | awk '$1 ~ /^11\.0\.[0-9]+$/ {print $1}' | tail -n1)
     if [ -n "$sdk11" ]; then
         print_status ".NET SDK 11" "$sdk11" "green"
         DOTNET11_INSTALLED=true
     else
-        print_status ".NET SDK 11" "Not found (need 11.0.1xx)" "red"
+        local prerelease_sdk11
+        prerelease_sdk11=$(echo "$sdks" | awk '$1 ~ /^11\.0\./ {print $1}' | tail -n1)
+        if [ -n "$prerelease_sdk11" ]; then
+            print_status ".NET SDK 11" "Found $prerelease_sdk11, need stable 11.0.1xx" "red"
+        else
+            print_status ".NET SDK 11" "Not found (need stable 11.0.1xx)" "red"
+        fi
     fi
 
-    # Require 10.0.4xx+ so the .NET 10 iOS workload supports Xcode 27.2
+    # Require stable 10.0.4xx+ so the .NET 10 iOS workload supports Xcode 27.x and global.json
     local sdk10
     sdk10=$(echo "$sdks" | awk '$1 ~ /^10\.0\.[4-9][0-9]*$/ {print $1}' | tail -n1)
     if [ -n "$sdk10" ]; then
@@ -224,14 +231,14 @@ check_dotnet() {
         local old_sdk10
         old_sdk10=$(echo "$sdks" | awk '$1 ~ /^10\.0\./ {print $1}' | tail -n1)
         if [ -n "$old_sdk10" ]; then
-            print_status ".NET SDK 10 (10.0.4xx+)" "Found $old_sdk10, need 10.0.4xx+" "red"
+            print_status ".NET SDK 10 (10.0.4xx+)" "Found $old_sdk10, need stable 10.0.4xx+" "red"
         else
             print_status ".NET SDK 10 (10.0.4xx+)" "Not found" "red"
         fi
     fi
 
     local rt9
-    rt9=$(dotnet --list-runtimes 2>/dev/null | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^9\./ {print $2}' | tail -n1)
+    rt9=$(dotnet --list-runtimes 2>/dev/null | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^9\.[0-9]+\.[0-9]+$/ {print $2}' | tail -n1)
     if [ -n "$rt9" ]; then
         print_status ".NET 9 Runtime" "$rt9" "green"
         DOTNET9_RUNTIME_INSTALLED=true
@@ -342,13 +349,50 @@ check_java() {
     fi
 }
 
+missing_android_sdk_packages() {
+    local android_home="$1"
+    local missing=()
+
+    [ -f "$android_home/platform-tools/adb" ] || missing+=("platform-tools")
+    [ -d "$android_home/platforms/android-35" ] || missing+=("platforms;android-35")
+    [ -d "$android_home/platforms/android-36" ] || missing+=("platforms;android-36")
+    [ -d "$android_home/platforms/android-37.0" ] || missing+=("platforms;android-37.0")
+    [ -d "$android_home/build-tools/37.0.0" ] || missing+=("build-tools;37.0.0")
+
+    if [ ${#missing[@]} -gt 0 ]; then
+        printf '%s\n' "${missing[@]}"
+    fi
+}
+
+resolve_android_sdkmanager() {
+    local android_home="$1"
+    if [ -x "$android_home/cmdline-tools/latest/bin/sdkmanager" ]; then
+        echo "$android_home/cmdline-tools/latest/bin/sdkmanager"
+        return 0
+    fi
+    local candidate
+    for candidate in "$android_home"/cmdline-tools/*/bin/sdkmanager; do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    if command -v sdkmanager &> /dev/null; then
+        command -v sdkmanager
+        return 0
+    fi
+    return 1
+}
+
 check_android_sdk() {
     if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME" ]; then
-        if [ -f "$ANDROID_HOME/platform-tools/adb" ]; then
+        local missing
+        missing=$(missing_android_sdk_packages "$ANDROID_HOME" | paste -sd ', ' -)
+        if [ -z "$missing" ]; then
             print_status "Android SDK" "$ANDROID_HOME" "green"
             ANDROID_SDK_INSTALLED=true
         else
-            print_status "Android SDK" "Incomplete (missing tools)" "yellow"
+            print_status "Android SDK" "Incomplete (missing: $missing)" "yellow"
             ANDROID_SDK_INSTALLED=false
         fi
     else
@@ -821,63 +865,82 @@ EOF
 }
 
 install_android_sdk() {
-    # Idempotency: check if already installed
-    if [ "$ANDROID_SDK_INSTALLED" = true ]; then
-        echo "Android SDK is already installed, skipping."
+    # Target existing ANDROID_HOME when set so missing packages upgrade it in place
+    local android_home="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+
+    local packages_to_install=()
+    local pkg
+    while IFS= read -r pkg; do
+        [ -n "$pkg" ] && packages_to_install+=("$pkg")
+    done < <(missing_android_sdk_packages "$android_home")
+
+    # Idempotency: skip only when every required package is already present
+    if [ "$ANDROID_SDK_INSTALLED" = true ] && [ ${#packages_to_install[@]} -eq 0 ]; then
+        echo "Android SDK is already installed with all required packages, skipping."
         return 0
     fi
 
-    echo ""
-    echo "Installing Android SDK..."
-    echo "(This will download ~1-2 GB of data and may take 10-15 minutes)"
-
-    # Set installation directory
-    local android_home="$HOME/Library/Android/sdk"
-    mkdir -p "$android_home"
-
-    # Download command-line tools
-    echo "Downloading Android command-line tools..."
-    local sdk_tools_url="https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip"
-    local temp_zip="/tmp/android-cmdline-tools.zip"
-
-    if ! curl -fSL "$sdk_tools_url" -o "$temp_zip"; then
-        echo "✗ Download failed"
-        echo "Please download manually from: https://developer.android.com/studio#command-tools"
-        return 1
+    local is_fresh_install=false
+    if [ ! -f "$android_home/platform-tools/adb" ]; then
+        is_fresh_install=true
     fi
 
-    # Extract to correct location
-    echo "Extracting command-line tools..."
-    mkdir -p "$android_home/cmdline-tools"
-    # Remove existing latest dir to avoid mv conflicts, then extract with overwrite
-    rm -rf "$android_home/cmdline-tools/latest"
-    unzip -qo "$temp_zip" -d "$android_home/cmdline-tools"
-    mv "$android_home/cmdline-tools/cmdline-tools" "$android_home/cmdline-tools/latest"
-    rm -f "$temp_zip"
+    echo ""
+    if [ "$is_fresh_install" = true ]; then
+        echo "Installing Android SDK..."
+        echo "(This will download ~1-2 GB of data and may take 10-15 minutes)"
+    else
+        echo "Installing missing Android SDK packages into $android_home..."
+        echo "Missing packages: ${packages_to_install[*]}"
+    fi
+
+    mkdir -p "$android_home"
+
+    local sdkmanager=""
+    sdkmanager=$(resolve_android_sdkmanager "$android_home" || true)
+
+    if [ -z "$sdkmanager" ]; then
+        # Download command-line tools when sdkmanager is not already present
+        echo "Downloading Android command-line tools..."
+        local sdk_tools_url="https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip"
+        local temp_zip="/tmp/android-cmdline-tools.zip"
+
+        if ! curl -fSL "$sdk_tools_url" -o "$temp_zip"; then
+            echo "✗ Download failed"
+            echo "Please download manually from: https://developer.android.com/studio#command-tools"
+            return 1
+        fi
+
+        # Extract to correct location
+        echo "Extracting command-line tools..."
+        mkdir -p "$android_home/cmdline-tools"
+        # Remove existing latest dir to avoid mv conflicts, then extract with overwrite
+        rm -rf "$android_home/cmdline-tools/latest"
+        unzip -qo "$temp_zip" -d "$android_home/cmdline-tools"
+        mv "$android_home/cmdline-tools/cmdline-tools" "$android_home/cmdline-tools/latest"
+        rm -f "$temp_zip"
+
+        sdkmanager="$android_home/cmdline-tools/latest/bin/sdkmanager"
+    fi
 
     # Configure environment for installation
     export ANDROID_HOME="$android_home"
     export PATH="$PATH:$ANDROID_HOME/cmdline-tools/latest/bin"
 
+    if [ "$is_fresh_install" = true ]; then
+        packages_to_install+=("emulator" "system-images;android-36;google_apis;arm64-v8a")
+    fi
+
     # Install essential SDK packages
-    echo "Installing Android SDK packages..."
+    echo "Installing Android SDK packages: ${packages_to_install[*]}"
     echo "(This may take several minutes)"
 
-    local sdkmanager="$android_home/cmdline-tools/latest/bin/sdkmanager"
+    # Accept licenses without prompting
+    yes | "$sdkmanager" --sdk_root="$android_home" --licenses > /dev/null 2>&1 || true
 
-    # Install packages without prompting
-    yes | "$sdkmanager" --licenses > /dev/null 2>&1 || true
+    if "$sdkmanager" --sdk_root="$android_home" --install "${packages_to_install[@]}"; then
 
-    if "$sdkmanager" --install \
-        "platform-tools" \
-        "platforms;android-35" \
-        "platforms;android-36" \
-        "platforms;android-37.0" \
-        "build-tools;37.0.0" \
-        "emulator" \
-        "system-images;android-36;google_apis;arm64-v8a"; then
-
-        echo "✓ Android SDK installed at $android_home"
+        echo "✓ Android SDK packages installed at $android_home"
 
         # Configure environment variables
         configure_android_env "$android_home"
