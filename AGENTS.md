@@ -70,7 +70,8 @@ Consumer App (.NET MAUI)
 
 ```
 dd-sdk-maui/
-├── build.sh                       # Root build script (rebuilds everything)
+├── build.sh                       # Root build script (dual-SDK .NET 10 + .NET 11 rebuild)
+├── merge-nupkgs.py                # Merges SDK 10 (net9/net10) and SDK 11 (net11) .nupkgs
 ├── check.sh                       # Runs all unit tests (iOS/Android/C#)
 ├── update-native-sdk.sh           # Bump native SDK versions across all files
 ├── resolve-android-deps.sh        # Resolve Android transitive deps via Gradle
@@ -436,14 +437,21 @@ DatadogWrapper.Initialize(
 
 **Purpose**: Rebuild all native wrappers and bindings in correct dependency order.
 
+**Dual-SDK Build Model (.NET 9 + .NET 10 + .NET 11):**
+- Root `global.json` pins `.NET 11` (`11.0.100`, `rollForward: latestFeature`).
+- Because `.NET 11` mobile workloads omit `net9.0-*` and pin `net10.0-ios` to Xcode 26.0, mobile `.csproj` files condition `<TargetFrameworks>` on `NETCoreSdkVersion >= 11.0` (`net11.0-*` under SDK 11; `net9.0-*;net10.0-*` under SDK `10.0.4xx`).
+- For every binding and `Datadog.Maui`, `build.sh` builds/packs under SDK `10.0.4xx` (via a temp `global.json`) and SDK `11.0.1xx`, then merges the two `.nupkg`s with `merge-nupkgs.py` into `./local-packages/`.
+- Toolchain requirements: Xcode 27.2+, JDK 21+ (Gradle wrapper 8.5), Android SDK platforms `android-35`, `android-36`, `android-37.0`, and `build-tools;37.0.0`.
+- On `.NET 11`, CoreCLR replaces Mono on iOS and Android: `DatadogUploadAndroidNativeSymbols` and `datadog.buildId` apply to Mono builds (`.NET 9`/`10`) only; Android R8 mappings on `.NET 11` upload by service + version.
+
 **Steps:**
 1. iOS native wrapper (Swift) → XCFramework
-2. Android native wrapper (Kotlin) → AAR
-3. iOS C# binding → NuGet package
-4. Android C# bindings (4 projects in order) → NuGet packages
-5. Meta-package → NuGet package
+2. Android native wrapper (Kotlin, Gradle 8.5 on JDK 21) → AAR
+3. iOS C# binding (dual-SDK + `merge-nupkgs.py`) → NuGet package
+4. Android C# bindings (7 projects in order, dual-SDK + `merge-nupkgs.py`) → NuGet packages
+5. Meta-package (`Datadog.Maui`, dual-SDK + `merge-nupkgs.py`) → NuGet package
 
-**Output**: All NuGet packages in `./local-packages/`
+**Output**: All 9 multi-targeted (`net9.0-*`, `net10.0-*`, `net11.0-*`) NuGet packages in `./local-packages/`
 
 ### update-native-sdk.sh
 
@@ -530,8 +538,10 @@ Before committing changes:
 
 1. **Run unit tests**
    ```bash
-   ./check.sh               # All suites
-   ./check.sh --maui        # C# xUnit only
+   ./check.sh               # All suites (C# on .NET 11 + Swift + Kotlin)
+   ./check.sh --maui        # C# xUnit only (.NET 11)
+   ./check.sh --maui --net10 # C# xUnit on .NET 10
+   ./check.sh --maui --net9  # C# xUnit on .NET 9
    ./check.sh --android     # Kotlin JUnit + MockK only
    ./check.sh --ios         # Swift XCTest only
    ```
@@ -587,7 +597,7 @@ nm -gU bindings/Datadog.iOS.Binding/NativeReference/DatadogWrapper.xcframework/i
 unzip -l bindings/Datadog.Android.Binding/Jars/datadogwrapper-release.aar
 
 # View generated Android binding code
-ls bindings/Datadog.Android.Binding/obj/Release/net10.0-android/generated/src/
+ls bindings/Datadog.Android.Binding/obj/Release/net11.0-android/generated/src/
 
 # Run C# unit tests directly
 dotnet test tests/Datadog.Maui.Tests/
