@@ -39,13 +39,16 @@ cd "$SCRIPT_DIR"
 # ── Usage ─────────────────────────────────────────────────────────────────────
 
 usage() {
-    echo "Usage: ./publish.sh --ios|--android [--no-upload]"
+    echo "Usage: ./publish.sh --ios|--android [--net9|--net10|--net11] [--no-upload]"
     echo ""
     echo "Publishes the example app and uploads debug symbols to Datadog."
     echo ""
     echo "Flags:"
     echo "  --ios          Publish for iOS (device build with dSYM)"
     echo "  --android      Publish for Android (with ProGuard mapping)"
+    echo "  --net9         Publish for .NET 9 (via .NET 10 SDK)"
+    echo "  --net10        Publish for .NET 10 (via .NET 10 SDK)"
+    echo "  --net11        Publish for .NET 11 (default)"
     echo "  --no-upload    Skip symbol upload to Datadog"
     echo ""
     echo "Environment:"
@@ -57,6 +60,7 @@ usage() {
 
 TARGET=""
 UPLOAD=true
+DOTNET_VERSION="11"
 SITE="${DATADOG_SITE:-}"   # reporting only — datadog-ci reads the env var itself
 
 while [[ $# -gt 0 ]]; do
@@ -69,9 +73,25 @@ while [[ $# -gt 0 ]]; do
             TARGET="android"
             shift
             ;;
+        --net9)
+            DOTNET_VERSION="9"
+            shift
+            ;;
+        --net10)
+            DOTNET_VERSION="10"
+            shift
+            ;;
+        --net11)
+            DOTNET_VERSION="11"
+            shift
+            ;;
         --no-upload)
             UPLOAD=false
             shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
             ;;
         *)
             log_error "Unknown option: $1"
@@ -117,24 +137,57 @@ fi
 # -v n. Rather than raising the console to -v d (which buries the build in MSBuild
 # internals), attach a file logger at detailed verbosity and pull the Datadog lines
 # out of it for the summary. obj/ is gitignored.
+PROJECT="$SCRIPT_DIR/example.csproj"
+TFM="net${DOTNET_VERSION}.0-${TARGET}"
+
+SDK10_CTX_DIR=""
+cleanup_temp() {
+    [ -n "$SDK10_CTX_DIR" ] && rm -rf "$SDK10_CTX_DIR"
+}
+trap cleanup_temp EXIT
+
+run_dotnet_sdk10() {
+    if [ -z "$SDK10_CTX_DIR" ]; then
+        SDK10_CTX_DIR="$(mktemp -d)"
+        cat > "$SDK10_CTX_DIR/global.json" <<'EOF'
+{
+  "sdk": {
+    "version": "10.0.400",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+EOF
+    fi
+    (cd "$SDK10_CTX_DIR" && dotnet "$@")
+}
+
+run_dotnet() {
+    if [ "$DOTNET_VERSION" = "11" ]; then
+        dotnet "$@"
+    else
+        run_dotnet_sdk10 "$@"
+    fi
+}
+
 mkdir -p obj
-DETAILED_LOG="obj/publish-detailed.log"
+DETAILED_LOG="$SCRIPT_DIR/obj/publish-detailed.log"
 LOG_ARGS=(/fl "/flp:verbosity=detailed;logfile=$DETAILED_LOG")
 
 # Don't let `set -e` abort before the summary: the artifact paths below are the most
 # useful output when an upload fails, so capture the exit code and report at the end.
 set +e
 if [ "$TARGET" = "ios" ]; then
-    log_section "Publishing iOS Release (device)"
+    log_section "Publishing iOS Release (device, ${TFM})"
 
-    dotnet publish -c Release -f net10.0-ios -r ios-arm64 \
+    run_dotnet publish "$PROJECT" -c Release -f "$TFM" -r ios-arm64 \
         "${DD_ARGS[@]}" "${LOG_ARGS[@]}" \
         -v n -tl:off
 
 elif [ "$TARGET" = "android" ]; then
-    log_section "Publishing Android Release"
+    log_section "Publishing Android Release (${TFM})"
 
-    dotnet publish -c Release -f net10.0-android \
+    run_dotnet publish "$PROJECT" -c Release -f "$TFM" \
         "${DD_ARGS[@]}" "${LOG_ARGS[@]}" \
         -v n -tl:off
 fi
@@ -264,23 +317,23 @@ report_phases() {
 }
 
 echo ""
-report_sdk_packages "net10.0-$TARGET"
+report_sdk_packages "$TFM"
 
 if [ "$TARGET" = "ios" ]; then
     echo ""
-    log_info "IPA: bin/Release/net10.0-ios/ios-arm64/publish/example.ipa"
-    log_info "App dSYM: bin/Release/net10.0-ios/ios-arm64/example.app.dSYM"
-    report_ppdb "bin/Release/net10.0-ios/ios-arm64" \
-                "obj/Release/net10.0-ios/ios-arm64" \
-                "bin/Release/net10.0-ios/ios-arm64/example.app/dd_debug_ids.json"
+    log_info "IPA: bin/Release/${TFM}/ios-arm64/publish/example.ipa"
+    log_info "App dSYM: bin/Release/${TFM}/ios-arm64/example.app.dSYM"
+    report_ppdb "bin/Release/${TFM}/ios-arm64" \
+                "obj/Release/${TFM}/ios-arm64" \
+                "bin/Release/${TFM}/ios-arm64/example.app/dd_debug_ids.json"
 elif [ "$TARGET" = "android" ]; then
     echo ""
-    log_info "APK: bin/Release/net10.0-android/publish/"
-    if [ -f "bin/Release/net10.0-android/mapping.txt" ]; then
-        log_info "Mapping: bin/Release/net10.0-android/mapping.txt"
+    log_info "APK: bin/Release/${TFM}/publish/"
+    if [ -f "bin/Release/${TFM}/mapping.txt" ]; then
+        log_info "Mapping: bin/Release/${TFM}/mapping.txt"
     fi
-    report_ppdb "bin/Release/net10.0-android" \
-                "obj/Release/net10.0-android" \
+    report_ppdb "bin/Release/${TFM}" \
+                "obj/Release/${TFM}" \
                 ""
 fi
 

@@ -39,7 +39,7 @@ cd "$SCRIPT_DIR"
 TARGET=""
 RUN_APP=false
 CONFIG="Debug"
-DOTNET_VERSION="10"
+DOTNET_VERSION="11"
 
 show_help() {
     echo "Usage: ./build.sh [OPTIONS]"
@@ -49,13 +49,16 @@ show_help() {
     echo "  --android      Build for Android"
     echo "  --release      Build in Release mode (enables AOT, trimming)"
     echo "  --run          Run the app after building"
-    echo "  --net9         Build against .NET 9 instead of .NET 10 (default)"
+    echo "  --net9         Build against .NET 9 (via .NET 10 SDK)"
+    echo "  --net10        Build against .NET 10 (via .NET 10 SDK)"
+    echo "  --net11        Build against .NET 11 (default)"
     echo "  -h, --help     Show this help message"
     echo ""
     echo "Examples:"
-    echo "  ./build.sh --ios --run              # Build and run iOS app (Debug, .NET 10)"
-    echo "  ./build.sh --android --release      # Build Android app in Release mode"
-    echo "  ./build.sh --ios --net9 --run       # Build and run iOS app against .NET 9"
+    echo "  ./build.sh --ios --run              # Build and run iOS app (Debug, .NET 11)"
+    echo "  ./build.sh --android --release      # Build Android app in Release mode (.NET 11)"
+    echo "  ./build.sh --ios --net10 --run      # Build and run iOS app against .NET 10"
+    echo "  ./build.sh --android --net9 --run   # Build and run Android app against .NET 9"
 }
 
 # Parse arguments
@@ -81,6 +84,14 @@ while [[ $# -gt 0 ]]; do
             DOTNET_VERSION="9"
             shift
             ;;
+        --net10)
+            DOTNET_VERSION="10"
+            shift
+            ;;
+        --net11)
+            DOTNET_VERSION="11"
+            shift
+            ;;
         -h|--help)
             show_help
             exit 0
@@ -98,6 +109,40 @@ if [ -z "$TARGET" ]; then
     TARGET="ios"
 fi
 
+PROJECT="$SCRIPT_DIR/example.csproj"
+
+# Route net9/net10 builds through SDK 10 (10.0.4xx band) via a temp global.json
+# without mutating the repository global.json.
+SDK10_CTX_DIR=""
+cleanup_temp() {
+    [ -n "$SDK10_CTX_DIR" ] && rm -rf "$SDK10_CTX_DIR"
+}
+trap cleanup_temp EXIT
+
+run_dotnet_sdk10() {
+    if [ -z "$SDK10_CTX_DIR" ]; then
+        SDK10_CTX_DIR="$(mktemp -d)"
+        cat > "$SDK10_CTX_DIR/global.json" <<'EOF'
+{
+  "sdk": {
+    "version": "10.0.400",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+EOF
+    fi
+    (cd "$SDK10_CTX_DIR" && dotnet "$@")
+}
+
+run_dotnet() {
+    if [ "$DOTNET_VERSION" = "11" ]; then
+        dotnet "$@"
+    else
+        run_dotnet_sdk10 "$@"
+    fi
+}
+
 # ============================================================================
 # Clean
 # ============================================================================
@@ -112,9 +157,8 @@ log_info "Clean complete"
 # Restore
 # ============================================================================
 log_section "Restoring NuGet Packages"
-log_info "Running dotnet restore..."
-RESTORE_TFM="net${DOTNET_VERSION}.0-${TARGET}"
-dotnet restore -p:TargetFramework="$RESTORE_TFM"
+log_info "Running dotnet restore (.NET ${DOTNET_VERSION})..."
+run_dotnet restore "$PROJECT"
 log_info "Restore complete"
 
 # ============================================================================
@@ -164,10 +208,10 @@ if pick:
     mkdir -p "obj/${CONFIG}/${IOS_TFM}/iossimulator-arm64/actool"
 
     log_info "Building iOS app (${IOS_TFM})..."
-    dotnet build -c "$CONFIG" -f "$IOS_TFM" --no-restore "${DEVICE_ARG[@]}"
+    run_dotnet build "$PROJECT" -c "$CONFIG" -f "$IOS_TFM" --no-restore "${DEVICE_ARG[@]}"
     if [ "$RUN_APP" = true ]; then
         log_info "Launching iOS app on simulator..."
-        dotnet build -t:Run -c "$CONFIG" -f "$IOS_TFM" --no-restore "${DEVICE_ARG[@]}"
+        run_dotnet build "$PROJECT" -t:Run -c "$CONFIG" -f "$IOS_TFM" --no-restore "${DEVICE_ARG[@]}"
     fi
 
     log_info "iOS app built successfully"
@@ -179,10 +223,10 @@ elif [ "$TARGET" = "android" ]; then
 
     if [ "$RUN_APP" = true ]; then
         log_info "Building and running Android app on emulator (${ANDROID_TFM})..."
-        dotnet build -t:Run -c "$CONFIG" -f "$ANDROID_TFM" -p:AndroidAttachDebugger=false --no-restore
+        run_dotnet build "$PROJECT" -t:Run -c "$CONFIG" -f "$ANDROID_TFM" -p:AndroidAttachDebugger=false --no-restore
     else
         log_info "Building Android app (${ANDROID_TFM})..."
-        dotnet build -c "$CONFIG" -f "$ANDROID_TFM" --no-restore
+        run_dotnet build "$PROJECT" -c "$CONFIG" -f "$ANDROID_TFM" --no-restore
     fi
 
     log_info "Android app built successfully"
