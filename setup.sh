@@ -445,6 +445,37 @@ check_python() {
     fi
 }
 
+resolve_dotnet_root() {
+    if [ -n "${DOTNET_ROOT:-}" ] && [ -x "$DOTNET_ROOT/dotnet" ]; then
+        echo "$DOTNET_ROOT"
+        return 0
+    fi
+
+    local dotnet_bin=""
+    dotnet_bin=$(type -P dotnet 2>/dev/null || true)
+    if [ -n "$dotnet_bin" ]; then
+        if command -v python3 &> /dev/null; then
+            python3 -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$dotnet_bin"
+        else
+            dirname "$dotnet_bin"
+        fi
+        return 0
+    fi
+
+    echo "/usr/local/share/dotnet"
+}
+
+dotnet_root_needs_sudo() {
+    local dotnet_root="$1"
+    if [ -d "$dotnet_root" ]; then
+        [ ! -w "$dotnet_root" ]
+        return $?
+    fi
+    local parent
+    parent=$(dirname "$dotnet_root")
+    [ ! -w "$parent" ]
+}
+
 # Installation functions
 install_dotnet_sdk() {
     # Idempotency: check if already installed
@@ -453,23 +484,53 @@ install_dotnet_sdk() {
         return 0
     fi
 
+    local dotnet_root
+    dotnet_root=$(resolve_dotnet_root)
+
+    # Check channel presence directly against the target root so all required versions
+    # end up discoverable in one active DOTNET_ROOT (avoiding mixed-root splits).
+    local need_sdk11=true
+    local need_sdk10=true
+    local need_rt9=true
+    if [ -x "$dotnet_root/dotnet" ]; then
+        local root_sdks root_rts
+        root_sdks=$("$dotnet_root/dotnet" --list-sdks 2>/dev/null || true)
+        root_rts=$("$dotnet_root/dotnet" --list-runtimes 2>/dev/null || true)
+        if [ -n "$(echo "$root_sdks" | awk '$1 ~ /^11\.0\.[0-9]+$/ {print $1}' | tail -n1)" ]; then
+            need_sdk11=false
+        fi
+        if [ -n "$(echo "$root_sdks" | awk '$1 ~ /^10\.0\.[4-9][0-9]*$/ {print $1}' | tail -n1)" ]; then
+            need_sdk10=false
+        fi
+        if [ -n "$(echo "$root_rts" | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^9\.[0-9]+\.[0-9]+$/ {print $2}' | tail -n1)" ]; then
+            need_rt9=false
+        fi
+    fi
+
+    local run_as=()
+    if dotnet_root_needs_sudo "$dotnet_root"; then
+        run_as=(sudo)
+    fi
+
     # Use the official dotnet-install script which resolves the correct download URL automatically
     local install_script="/tmp/dotnet-install.sh"
 
-    echo ""
-    echo "Downloading .NET install script..."
-    if ! curl -fSL --retry 3 "https://dot.net/v1/dotnet-install.sh" -o "$install_script"; then
-        echo "✗ Failed to download install script"
-        echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet"
-        return 1
+    if [ "$need_sdk11" = true ] || [ "$need_sdk10" = true ] || [ "$need_rt9" = true ]; then
+        echo ""
+        echo "Downloading .NET install script (target root: $dotnet_root)..."
+        if ! curl -fSL --retry 3 "https://dot.net/v1/dotnet-install.sh" -o "$install_script"; then
+            echo "✗ Failed to download install script"
+            echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet"
+            return 1
+        fi
+        chmod +x "$install_script"
     fi
-    chmod +x "$install_script"
 
     local failed=false
 
-    if [ "$DOTNET11_INSTALLED" = false ]; then
-        echo "Installing .NET 11 SDK (this may take a few minutes)..."
-        if sudo "$install_script" --channel 11.0 --install-dir /usr/local/share/dotnet; then
+    if [ "$need_sdk11" = true ]; then
+        echo "Installing .NET 11 SDK into $dotnet_root (this may take a few minutes)..."
+        if ${run_as[@]+""${run_as[@]}""} "$install_script" --channel 11.0 --install-dir "$dotnet_root"; then
             echo "✓ .NET 11 SDK installed successfully"
         else
             echo "✗ Failed to install .NET 11 SDK"
@@ -477,9 +538,9 @@ install_dotnet_sdk() {
         fi
     fi
 
-    if [ "$DOTNET10_INSTALLED" = false ]; then
-        echo "Installing .NET 10 SDK (10.0.4xx+, for net9.0-* / net10.0-* mobile builds)..."
-        if sudo "$install_script" --channel 10.0 --install-dir /usr/local/share/dotnet; then
+    if [ "$need_sdk10" = true ]; then
+        echo "Installing .NET 10 SDK (10.0.4xx+, for net9.0-* / net10.0-* mobile builds) into $dotnet_root..."
+        if ${run_as[@]+""${run_as[@]}""} "$install_script" --channel 10.0 --install-dir "$dotnet_root"; then
             echo "✓ .NET 10 SDK installed successfully"
         else
             echo "✗ Failed to install .NET 10 SDK"
@@ -487,9 +548,9 @@ install_dotnet_sdk() {
         fi
     fi
 
-    if [ "$DOTNET9_RUNTIME_INSTALLED" = false ]; then
-        echo "Installing .NET 9 Runtime (for ./check.sh --maui --net9)..."
-        if sudo "$install_script" --channel 9.0 --runtime dotnet --install-dir /usr/local/share/dotnet; then
+    if [ "$need_rt9" = true ]; then
+        echo "Installing .NET 9 Runtime (for ./check.sh --maui --net9) into $dotnet_root..."
+        if ${run_as[@]+""${run_as[@]}""} "$install_script" --channel 9.0 --runtime dotnet --install-dir "$dotnet_root"; then
             echo "✓ .NET 9 Runtime installed successfully"
         else
             echo "✗ Failed to install .NET 9 Runtime"
@@ -498,7 +559,10 @@ install_dotnet_sdk() {
     fi
 
     rm -f "$install_script"
-    export PATH="/usr/local/share/dotnet:$PATH"
+    export DOTNET_ROOT="$dotnet_root"
+    if [[ "$PATH" != "$dotnet_root:"* ]] && [ "$PATH" != "$dotnet_root" ]; then
+        export PATH="$dotnet_root:$PATH"
+    fi
 
     if [ "$failed" = true ]; then
         echo "Please install missing .NET versions manually from: https://dotnet.microsoft.com/download/dotnet"
@@ -520,17 +584,29 @@ install_maui_workload() {
         return 1
     fi
 
+    local dotnet_root
+    dotnet_root=$(resolve_dotnet_root)
+    local dotnet_bin="$dotnet_root/dotnet"
+    if [ ! -x "$dotnet_bin" ]; then
+        dotnet_bin=$(type -P dotnet)
+    fi
+
+    local run_as=()
+    if dotnet_root_needs_sudo "$dotnet_root"; then
+        run_as=(sudo env "DOTNET_ROOT=$dotnet_root" "PATH=$dotnet_root:$PATH")
+    fi
+
     local failed=false
 
     if [ "$MAUI11_INSTALLED" = false ]; then
         echo ""
         echo "Installing MAUI workload for .NET 11..."
         echo "(This may take several minutes to download and install)"
-        if sudo dotnet workload install maui; then
+        if ${run_as[@]+""${run_as[@]}""} "$dotnet_bin" workload install maui; then
             echo "✓ .NET 11 MAUI workload installed successfully"
         else
             echo "✗ Failed to install .NET 11 MAUI workload"
-            echo "Try running manually: sudo dotnet workload install maui"
+            echo "Try running manually: ${run_as[*]:-} $dotnet_bin workload install maui"
             failed=true
         fi
     fi
@@ -539,7 +615,7 @@ install_maui_workload() {
         echo ""
         echo "Installing MAUI workload for .NET 10 (10.0.4xx band)..."
         echo "(This may take several minutes to download and install)"
-        if (cd "$SDK10_CTX_DIR" && sudo dotnet workload install maui); then
+        if (cd "$SDK10_CTX_DIR" && ${run_as[@]+""${run_as[@]}""} "$dotnet_bin" workload install maui); then
             echo "✓ .NET 10 MAUI workload installed successfully"
         else
             echo "✗ Failed to install .NET 10 MAUI workload"
