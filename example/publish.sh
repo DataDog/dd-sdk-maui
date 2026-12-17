@@ -142,7 +142,9 @@ TFM="net${DOTNET_VERSION}.0-${TARGET}"
 
 SDK10_CTX_DIR=""
 cleanup_temp() {
-    [ -n "$SDK10_CTX_DIR" ] && rm -rf "$SDK10_CTX_DIR"
+    if [ -n "$SDK10_CTX_DIR" ]; then
+        rm -rf "$SDK10_CTX_DIR"
+    fi
 }
 trap cleanup_temp EXIT
 

@@ -89,7 +89,9 @@ APP_BUNDLE="bin/Debug/${IOS_TFM}/${IOS_RID}/example.app"
 
 SDK10_CTX_DIR=""
 cleanup_temp() {
-    [ -n "$SDK10_CTX_DIR" ] && rm -rf "$SDK10_CTX_DIR"
+    if [ -n "$SDK10_CTX_DIR" ]; then
+        rm -rf "$SDK10_CTX_DIR"
+    fi
 }
 trap cleanup_temp EXIT
 
@@ -129,10 +131,9 @@ publish() {
     run_dotnet publish "$PROJECT" -c Debug -f "$IOS_TFM" -r "$IOS_RID" --no-restore \
         -p:DatadogUploadSymbols="$upload_flag" \
         -p:DatadogKeepPortablePdbs="$keep_flag" \
-        -p:CodesignKey=- \
-        -p:CodesignProvision= \
+        -p:EnableCodeSigning=false \
         -p:BuildIpa=false \
-        -v n -tl:off
+        -v m -tl:off
 
     if [ ! -d "$APP_BUNDLE" ]; then
         log_fail "Expected app bundle not found at $APP_BUNDLE"

@@ -115,7 +115,9 @@ PROJECT="$SCRIPT_DIR/example.csproj"
 # without mutating the repository global.json.
 SDK10_CTX_DIR=""
 cleanup_temp() {
-    [ -n "$SDK10_CTX_DIR" ] && rm -rf "$SDK10_CTX_DIR"
+    if [ -n "$SDK10_CTX_DIR" ]; then
+        rm -rf "$SDK10_CTX_DIR"
+    fi
 }
 trap cleanup_temp EXIT
 
