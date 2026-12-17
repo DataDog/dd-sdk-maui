@@ -38,19 +38,19 @@
     <None Include="build\Datadog.Android.Binding.targets"
           Pack="true"
           Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
-          PackagePath="buildTransitive\net11.0-android\" />
+          PackagePath="buildTransitive\net11.0-android24.0\Datadog.Android.Binding.targets" />
     <None Include="proguard\datadog-merged.pro"
           Pack="true"
           Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
-          PackagePath="buildTransitive\net11.0-android\proguard\" />
+          PackagePath="buildTransitive\net11.0-android24.0\proguard\datadog-merged.pro" />
     <None Include="build\Datadog.Android.Binding.targets"
           Pack="true"
           Condition="!$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
-          PackagePath="buildTransitive\net9.0-android\;buildTransitive\net10.0-android\" />
+          PackagePath="buildTransitive\net9.0-android23.0\Datadog.Android.Binding.targets;buildTransitive\net10.0-android23.0\Datadog.Android.Binding.targets" />
     <None Include="proguard\datadog-merged.pro"
           Pack="true"
           Condition="!$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
-          PackagePath="buildTransitive\net9.0-android\proguard\;buildTransitive\net10.0-android\proguard\" />
+          PackagePath="buildTransitive\net9.0-android23.0\proguard\datadog-merged.pro;buildTransitive\net10.0-android23.0\proguard\datadog-merged.pro" />
   </ItemGroup>
 
   <ItemGroup>

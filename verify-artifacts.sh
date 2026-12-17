@@ -252,15 +252,15 @@ if [ "$RUN_NUGET" = true ]; then
         for tfm in net9.0-android net10.0-android net11.0-android; do
             # .targets file — injects ProGuard rules into consuming app builds
             assert_nupkg_contains \
-                "buildTransitive/${tfm}/Datadog.Android.Binding.targets" \
+                "buildTransitive/${tfm}*/Datadog.Android.Binding.targets" \
                 "$BINDING_PKG" \
-                "buildTransitive/${tfm}/Datadog\.Android\.Binding\.targets" || NUGET_RESULT=1
+                "buildTransitive/${tfm}[^/]*/Datadog\.Android\.Binding\.targets" || NUGET_RESULT=1
 
             # Merged ProGuard rules file — must be under buildTransitive alongside .targets
             assert_nupkg_contains \
-                "buildTransitive/${tfm}/proguard/datadog-merged.pro" \
+                "buildTransitive/${tfm}*/proguard/datadog-merged.pro" \
                 "$BINDING_PKG" \
-                "buildTransitive/${tfm}/proguard/datadog-merged\.pro" || NUGET_RESULT=1
+                "buildTransitive/${tfm}[^/]*/proguard/datadog-merged\.pro" || NUGET_RESULT=1
         done
     else
         log_warn "Skipping structure checks — Datadog.Android.Binding.${SDK_VERSION}.nupkg not found"

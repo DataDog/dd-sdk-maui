@@ -39,7 +39,7 @@ verify:lint:
   needs: [build:sdk]
   timeout: 5m
   script:
-    - dotnet format --verify-no-changes
+    - ./build.sh --check-format
 
 # ============================================================================
 # TESTS: Run unit tests for each platform independently

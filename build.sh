@@ -72,7 +72,7 @@ done
 if [ "$FORMAT_ONLY" = true ]; then
     log_section "Formatting C# Code"
     log_info "Running dotnet format..."
-    dotnet format "$SCRIPT_DIR/example.slnx"
+    dotnet format "$SCRIPT_DIR/example.slnx" --exclude "**/obj/**"
     log_info "Formatting complete"
     exit 0
 fi
@@ -80,7 +80,7 @@ fi
 if [ "$CHECK_FORMAT" = true ]; then
     log_section "Checking C# Code Formatting"
     log_info "Running dotnet format --verify-no-changes..."
-    if dotnet format "$SCRIPT_DIR/example.slnx" --verify-no-changes; then
+    if dotnet format "$SCRIPT_DIR/example.slnx" --verify-no-changes --exclude "**/obj/**"; then
         log_info "All files are formatted correctly"
     else
         log_error "Some files need formatting. Run ./build.sh --format to fix."
