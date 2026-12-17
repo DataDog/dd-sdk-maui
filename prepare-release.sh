@@ -108,7 +108,9 @@ run_step "Verifying artifacts" "$SCRIPT_DIR/verify-artifacts.sh"
 # ── 3. Tests ──────────────────────────────────────────────────────────────────
 
 if [ "$SKIP_TESTS" = false ]; then
-    run_step "Running test suites" "$SCRIPT_DIR/check.sh"
+    run_step "Running test suites (.NET 11 + iOS + Android)" "$SCRIPT_DIR/check.sh"
+    run_step "Running C# tests (.NET 10)" "$SCRIPT_DIR/check.sh" --maui --net10
+    run_step "Running C# tests (.NET 9)" "$SCRIPT_DIR/check.sh" --maui --net9
 else
     log_section "Tests"
     log_warning "Skipping tests (--skip-tests)"

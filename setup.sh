@@ -27,7 +27,12 @@ fi
 
 # State variables (will be set by detection functions)
 DOTNET_INSTALLED=false
+DOTNET11_INSTALLED=false
+DOTNET10_INSTALLED=false
+DOTNET9_RUNTIME_INSTALLED=false
 MAUI_INSTALLED=false
+MAUI11_INSTALLED=false
+MAUI10_INSTALLED=false
 XCODE_INSTALLED=false
 CLI_TOOLS_INSTALLED=false
 IOS_SIMULATOR_AVAILABLE=false
@@ -35,6 +40,24 @@ JAVA_INSTALLED=false
 ANDROID_SDK_INSTALLED=false
 ANDROID_AVD_AVAILABLE=false
 PYTHON_INSTALLED=false
+
+# Temp directory with a 10.0.400 global.json for inspecting/installing the .NET 10
+# MAUI workload band without mutating the repository global.json.
+SDK10_CTX_DIR="$(mktemp -d)"
+cat > "$SDK10_CTX_DIR/global.json" <<'EOF'
+{
+  "sdk": {
+    "version": "10.0.400",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+EOF
+trap 'rm -rf "$SDK10_CTX_DIR"' EXIT
+
+run_dotnet_sdk10() {
+    (cd "$SDK10_CTX_DIR" && dotnet "$@")
+}
 
 # State variables for verification and flags
 VERIFICATION_PASSED=""  # "" = not run, true = passed, false = failed
@@ -88,12 +111,15 @@ print_summary() {
     # Count missing required dependencies
     local missing=()
 
-    [ "$DOTNET_INSTALLED" = false ] && missing+=("• .NET SDK 10")
-    [ "$MAUI_INSTALLED" = false ] && missing+=("• MAUI workload")
-    [ "$XCODE_INSTALLED" = false ] && missing+=("• Xcode 15.0+")
+    [ "$DOTNET11_INSTALLED" = false ] && missing+=("• .NET SDK 11 (11.0.1xx)")
+    [ "$DOTNET10_INSTALLED" = false ] && missing+=("• .NET SDK 10 (10.0.4xx+)")
+    [ "$DOTNET9_RUNTIME_INSTALLED" = false ] && missing+=("• .NET 9 Runtime (9.0.x)")
+    [ "$MAUI11_INSTALLED" = false ] && missing+=("• MAUI workload (.NET 11)")
+    [ "$MAUI10_INSTALLED" = false ] && missing+=("• MAUI workload (.NET 10)")
+    [ "$XCODE_INSTALLED" = false ] && missing+=("• Xcode 27.2+")
     [ "$CLI_TOOLS_INSTALLED" = false ] && missing+=("• Xcode Command Line Tools")
     [ "$IOS_SIMULATOR_AVAILABLE" = false ] && missing+=("• iOS Simulator")
-    [ "$JAVA_INSTALLED" = false ] && missing+=("• Java JDK 17+")
+    [ "$JAVA_INSTALLED" = false ] && missing+=("• Java JDK 21+")
     [ "$ANDROID_SDK_INSTALLED" = false ] && missing+=("• Android SDK")
     [ "$ANDROID_AVD_AVAILABLE" = false ] && missing+=("• Android Virtual Device (AVD)")
     [ "$PYTHON_INSTALLED" = false ] && missing+=("• Python 3")
@@ -165,34 +191,88 @@ check_macos() {
 }
 
 check_dotnet() {
-    if command -v dotnet &> /dev/null; then
-        DOTNET_VERSION=$(dotnet --version 2>/dev/null)
-        if [[ "${DOTNET_VERSION}" == 10.* ]]; then
-            print_status ".NET SDK 10" "$DOTNET_VERSION" "green"
-            DOTNET_INSTALLED=true
-        else
-            print_status ".NET SDK 10" "Found $DOTNET_VERSION, need 10.x" "red"
-            DOTNET_INSTALLED=false
-        fi
+    DOTNET11_INSTALLED=false
+    DOTNET10_INSTALLED=false
+    DOTNET9_RUNTIME_INSTALLED=false
+    DOTNET_INSTALLED=false
+
+    if ! command -v dotnet &> /dev/null; then
+        print_status ".NET SDK 11" "Not found" "red"
+        print_status ".NET SDK 10 (10.0.4xx+)" "Not found" "red"
+        print_status ".NET 9 Runtime" "Not found" "red"
+        return
+    fi
+
+    local sdks
+    sdks=$(dotnet --list-sdks 2>/dev/null || true)
+    local sdk11
+    sdk11=$(echo "$sdks" | awk '$1 ~ /^11\.0\./ {print $1}' | tail -n1)
+    if [ -n "$sdk11" ]; then
+        print_status ".NET SDK 11" "$sdk11" "green"
+        DOTNET11_INSTALLED=true
     else
-        print_status ".NET SDK 10" "Not found" "red"
-        DOTNET_INSTALLED=false
+        print_status ".NET SDK 11" "Not found (need 11.0.1xx)" "red"
+    fi
+
+    # Require 10.0.4xx+ so the .NET 10 iOS workload supports Xcode 27.2
+    local sdk10
+    sdk10=$(echo "$sdks" | awk '$1 ~ /^10\.0\.[4-9][0-9]*$/ {print $1}' | tail -n1)
+    if [ -n "$sdk10" ]; then
+        print_status ".NET SDK 10 (10.0.4xx+)" "$sdk10" "green"
+        DOTNET10_INSTALLED=true
+    else
+        local old_sdk10
+        old_sdk10=$(echo "$sdks" | awk '$1 ~ /^10\.0\./ {print $1}' | tail -n1)
+        if [ -n "$old_sdk10" ]; then
+            print_status ".NET SDK 10 (10.0.4xx+)" "Found $old_sdk10, need 10.0.4xx+" "red"
+        else
+            print_status ".NET SDK 10 (10.0.4xx+)" "Not found" "red"
+        fi
+    fi
+
+    local rt9
+    rt9=$(dotnet --list-runtimes 2>/dev/null | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^9\./ {print $2}' | tail -n1)
+    if [ -n "$rt9" ]; then
+        print_status ".NET 9 Runtime" "$rt9" "green"
+        DOTNET9_RUNTIME_INSTALLED=true
+    else
+        print_status ".NET 9 Runtime" "Not found (needed for --net9 tests)" "red"
+    fi
+
+    if [ "$DOTNET11_INSTALLED" = true ] && [ "$DOTNET10_INSTALLED" = true ] && [ "$DOTNET9_RUNTIME_INSTALLED" = true ]; then
+        DOTNET_INSTALLED=true
     fi
 }
 
 check_maui_workload() {
-    if [ "$DOTNET_INSTALLED" = false ]; then
-        print_status "MAUI workload" ".NET not available" "red"
-        MAUI_INSTALLED=false
-        return
+    MAUI11_INSTALLED=false
+    MAUI10_INSTALLED=false
+    MAUI_INSTALLED=false
+
+    if [ "$DOTNET11_INSTALLED" = true ]; then
+        if dotnet workload list 2>/dev/null | grep -q "maui"; then
+            print_status "MAUI workload (.NET 11)" "Installed" "green"
+            MAUI11_INSTALLED=true
+        else
+            print_status "MAUI workload (.NET 11)" "Not installed" "red"
+        fi
+    else
+        print_status "MAUI workload (.NET 11)" ".NET 11 SDK not available" "red"
     fi
 
-    if dotnet workload list 2>/dev/null | grep -q "maui"; then
-        print_status "MAUI workload" "Installed" "green"
-        MAUI_INSTALLED=true
+    if [ "$DOTNET10_INSTALLED" = true ]; then
+        if run_dotnet_sdk10 workload list 2>/dev/null | grep -q "maui"; then
+            print_status "MAUI workload (.NET 10)" "Installed" "green"
+            MAUI10_INSTALLED=true
+        else
+            print_status "MAUI workload (.NET 10)" "Not installed" "red"
+        fi
     else
-        print_status "MAUI workload" "Not installed" "red"
-        MAUI_INSTALLED=false
+        print_status "MAUI workload (.NET 10)" ".NET 10.0.4xx SDK not available" "red"
+    fi
+
+    if [ "$MAUI11_INSTALLED" = true ] && [ "$MAUI10_INSTALLED" = true ]; then
+        MAUI_INSTALLED=true
     fi
 }
 
@@ -200,12 +280,14 @@ check_xcode() {
     if [ -d "/Applications/Xcode.app" ]; then
         XCODE_VERSION=$(xcodebuild -version 2>/dev/null | head -n1 | awk '{print $2}')
         XCODE_MAJOR=$(echo "$XCODE_VERSION" | cut -d. -f1)
+        XCODE_MINOR=$(echo "$XCODE_VERSION" | cut -d. -f2)
+        XCODE_MINOR=${XCODE_MINOR:-0}
 
-        if [ "$XCODE_MAJOR" -ge 15 ]; then
+        if [ "$XCODE_MAJOR" -gt 27 ] || { [ "$XCODE_MAJOR" -eq 27 ] && [ "$XCODE_MINOR" -ge 2 ]; }; then
             print_status "Xcode" "$XCODE_VERSION" "green"
             XCODE_INSTALLED=true
         else
-            print_status "Xcode" "$XCODE_VERSION (need 15.0+)" "yellow"
+            print_status "Xcode" "$XCODE_VERSION (need 27.2+)" "yellow"
             XCODE_INSTALLED=false
         fi
 
@@ -247,15 +329,15 @@ check_java() {
         JAVA_VERSION=$(java -version 2>&1 | head -n1 | awk -F '"' '{print $2}')
         JAVA_MAJOR=$(echo "$JAVA_VERSION" | cut -d. -f1)
 
-        if [ "$JAVA_MAJOR" -ge 17 ]; then
+        if [ "$JAVA_MAJOR" -ge 21 ]; then
             print_status "Java JDK" "$JAVA_VERSION" "green"
             JAVA_INSTALLED=true
         else
-            print_status "Java JDK" "$JAVA_VERSION (need 17+)" "yellow"
+            print_status "Java JDK" "$JAVA_VERSION (need 21+)" "yellow"
             JAVA_INSTALLED=false
         fi
     else
-        print_status "Java JDK 17+" "Not found" "red"
+        print_status "Java JDK 21+" "Not found" "red"
         JAVA_INSTALLED=false
     fi
 }
@@ -306,45 +388,68 @@ check_python() {
 install_dotnet_sdk() {
     # Idempotency: check if already installed
     if [ "$DOTNET_INSTALLED" = true ]; then
-        echo ".NET SDK 10 is already installed, skipping."
+        echo ".NET SDK 11, .NET SDK 10 (10.0.4xx+), and .NET 9 Runtime are already installed, skipping."
         return 0
     fi
-
-    echo ""
-    echo "Installing .NET 10 SDK..."
 
     # Use the official dotnet-install script which resolves the correct download URL automatically
     local install_script="/tmp/dotnet-install.sh"
 
+    echo ""
     echo "Downloading .NET install script..."
     if ! curl -fSL --retry 3 "https://dot.net/v1/dotnet-install.sh" -o "$install_script"; then
         echo "✗ Failed to download install script"
-        echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet/10.0"
+        echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet"
         return 1
     fi
     chmod +x "$install_script"
 
-    echo "Installing .NET SDK 10 (this may take a few minutes)..."
-    if sudo "$install_script" --channel 10.0 --install-dir /usr/local/share/dotnet; then
-        rm -f "$install_script"
-        echo "✓ .NET SDK 10 installed successfully"
+    local failed=false
 
-        # Update PATH for current session
-        export PATH="/usr/local/share/dotnet:$PATH"
+    if [ "$DOTNET11_INSTALLED" = false ]; then
+        echo "Installing .NET 11 SDK (this may take a few minutes)..."
+        if sudo "$install_script" --channel 11.0 --install-dir /usr/local/share/dotnet; then
+            echo "✓ .NET 11 SDK installed successfully"
+        else
+            echo "✗ Failed to install .NET 11 SDK"
+            failed=true
+        fi
+    fi
 
-        return 0
-    else
-        rm -f "$install_script"
-        echo "✗ Installation failed"
-        echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet/10.0"
+    if [ "$DOTNET10_INSTALLED" = false ]; then
+        echo "Installing .NET 10 SDK (10.0.4xx+, for net9.0-* / net10.0-* mobile builds)..."
+        if sudo "$install_script" --channel 10.0 --install-dir /usr/local/share/dotnet; then
+            echo "✓ .NET 10 SDK installed successfully"
+        else
+            echo "✗ Failed to install .NET 10 SDK"
+            failed=true
+        fi
+    fi
+
+    if [ "$DOTNET9_RUNTIME_INSTALLED" = false ]; then
+        echo "Installing .NET 9 Runtime (for ./check.sh --maui --net9)..."
+        if sudo "$install_script" --channel 9.0 --runtime dotnet --install-dir /usr/local/share/dotnet; then
+            echo "✓ .NET 9 Runtime installed successfully"
+        else
+            echo "✗ Failed to install .NET 9 Runtime"
+            failed=true
+        fi
+    fi
+
+    rm -f "$install_script"
+    export PATH="/usr/local/share/dotnet:$PATH"
+
+    if [ "$failed" = true ]; then
+        echo "Please install missing .NET versions manually from: https://dotnet.microsoft.com/download/dotnet"
         return 1
     fi
+    return 0
 }
 
 install_maui_workload() {
     # Idempotency: check if already installed
     if [ "$MAUI_INSTALLED" = true ]; then
-        echo "MAUI workload is already installed, skipping."
+        echo "MAUI workloads (.NET 11 and .NET 10) are already installed, skipping."
         return 0
     fi
 
@@ -354,19 +459,37 @@ install_maui_workload() {
         return 1
     fi
 
-    echo ""
-    echo "Installing MAUI workload..."
-    echo "(This may take several minutes to download and install)"
+    local failed=false
 
-    # MAUI workload install 
-    if sudo dotnet workload install maui; then
-        echo "✓ MAUI workload installed successfully"
-        return 0
-    else
-        echo "✗ Failed to install MAUI workload"
-        echo "Try running manually: sudo dotnet workload install maui"
+    if [ "$MAUI11_INSTALLED" = false ]; then
+        echo ""
+        echo "Installing MAUI workload for .NET 11..."
+        echo "(This may take several minutes to download and install)"
+        if sudo dotnet workload install maui; then
+            echo "✓ .NET 11 MAUI workload installed successfully"
+        else
+            echo "✗ Failed to install .NET 11 MAUI workload"
+            echo "Try running manually: sudo dotnet workload install maui"
+            failed=true
+        fi
+    fi
+
+    if [ "$MAUI10_INSTALLED" = false ]; then
+        echo ""
+        echo "Installing MAUI workload for .NET 10 (10.0.4xx band)..."
+        echo "(This may take several minutes to download and install)"
+        if (cd "$SDK10_CTX_DIR" && sudo dotnet workload install maui); then
+            echo "✓ .NET 10 MAUI workload installed successfully"
+        else
+            echo "✗ Failed to install .NET 10 MAUI workload"
+            failed=true
+        fi
+    fi
+
+    if [ "$failed" = true ]; then
         return 1
     fi
+    return 0
 }
 
 install_dotnet_components() {
@@ -417,7 +540,7 @@ guide_xcode_installation() {
     echo ""
     print_header "Xcode Installation Required"
 
-    echo "Xcode is not installed or is outdated (need 15.0+)"
+    echo "Xcode is not installed or is outdated (need 27.2+)"
     echo ""
     echo "Please install Xcode from one of these sources:"
     echo "  1. Mac App Store: https://apps.apple.com/app/xcode/id497799835"
@@ -610,12 +733,12 @@ install_ios_components() {
 install_java_jdk() {
     # Idempotency: check if already installed
     if [ "$JAVA_INSTALLED" = true ]; then
-        echo "Java JDK 17+ is already installed, skipping."
+        echo "Java JDK 21+ is already installed, skipping."
         return 0
     fi
 
     echo ""
-    echo "Installing Java JDK 17..."
+    echo "Installing Java JDK 21..."
 
     # Check if Homebrew is installed
     if ! command -v brew &> /dev/null; then
@@ -638,18 +761,18 @@ install_java_jdk() {
         fi
     fi
 
-    # Install Java JDK 17
-    echo "Installing Java JDK 17 via Homebrew..."
-    if brew install openjdk@17; then
+    # Install Java JDK 21
+    echo "Installing Java JDK 21 via Homebrew..."
+    if brew install openjdk@21; then
         # Create symlink for system Java wrappers
         echo "Creating system Java symlink..."
-        sudo ln -sfn "$(brew --prefix)/opt/openjdk@17/libexec/openjdk.jdk" /Library/Java/JavaVirtualMachines/openjdk-17.jdk
+        sudo ln -sfn "$(brew --prefix)/opt/openjdk@21/libexec/openjdk.jdk" /Library/Java/JavaVirtualMachines/openjdk-21.jdk
 
-        echo "✓ Java JDK 17 installed successfully"
+        echo "✓ Java JDK 21 installed successfully"
         return 0
     else
-        echo "✗ Failed to install Java JDK 17"
-        echo "Try manually: brew install openjdk@17"
+        echo "✗ Failed to install Java JDK 21"
+        echo "Try manually: brew install openjdk@21"
         return 1
     fi
 }
@@ -747,10 +870,12 @@ install_android_sdk() {
 
     if "$sdkmanager" --install \
         "platform-tools" \
-        "platforms;android-34" \
-        "build-tools;34.0.0" \
+        "platforms;android-35" \
+        "platforms;android-36" \
+        "platforms;android-37.0" \
+        "build-tools;37.0.0" \
         "emulator" \
-        "system-images;android-34;google_apis;arm64-v8a"; then
+        "system-images;android-36;google_apis;arm64-v8a"; then
 
         echo "✓ Android SDK installed at $android_home"
 
@@ -809,8 +934,8 @@ create_android_avd() {
     echo ""
     echo "Creating Android Virtual Device..."
 
-    local avd_name="Pixel_7_API_34"
-    local system_image="system-images;android-34;google_apis;arm64-v8a"
+    local avd_name="Pixel_7_API_36"
+    local system_image="system-images;android-36;google_apis;arm64-v8a"
     local sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
     local avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 
@@ -942,7 +1067,7 @@ run_verification_test() {
     cd "$temp_dir"
 
     # Create test project
-    if ! dotnet new maui -n VerificationTest &> /dev/null; then
+    if ! dotnet new maui -n VerificationTest -f net11.0 &> /dev/null; then
         echo "✗ Failed to create MAUI project"
         echo "  This indicates an issue with .NET or MAUI workload installation"
         cd "$original_dir"
@@ -954,8 +1079,8 @@ run_verification_test() {
     cd VerificationTest
 
     # Test iOS build
-    echo "Testing iOS build..."
-    if dotnet build -f net10.0-ios &> /dev/null; then
+    echo "Testing iOS build (net11.0-ios)..."
+    if dotnet build -f net11.0-ios &> /dev/null; then
         echo "✓ iOS build successful"
         IOS_BUILD_PASSED=true
     else
@@ -965,8 +1090,8 @@ run_verification_test() {
     fi
 
     # Test Android build
-    echo "Testing Android build..."
-    if dotnet build -f net10.0-android &> /dev/null; then
+    echo "Testing Android build (net11.0-android)..."
+    if dotnet build -f net11.0-android &> /dev/null; then
         echo "✓ Android build successful"
         ANDROID_BUILD_PASSED=true
     else
@@ -1000,12 +1125,15 @@ generate_setup_report() {
 
     # Required dependencies
     echo "Required Dependencies:"
-    [ "$DOTNET_INSTALLED" = true ] && echo "  ✓ .NET SDK 10" || echo "  ✗ .NET SDK 10"
-    [ "$MAUI_INSTALLED" = true ] && echo "  ✓ MAUI workload" || echo "  ✗ MAUI workload"
-    [ "$XCODE_INSTALLED" = true ] && echo "  ✓ Xcode" || echo "  ✗ Xcode"
+    [ "$DOTNET11_INSTALLED" = true ] && echo "  ✓ .NET SDK 11" || echo "  ✗ .NET SDK 11"
+    [ "$DOTNET10_INSTALLED" = true ] && echo "  ✓ .NET SDK 10 (10.0.4xx+)" || echo "  ✗ .NET SDK 10 (10.0.4xx+)"
+    [ "$DOTNET9_RUNTIME_INSTALLED" = true ] && echo "  ✓ .NET 9 Runtime" || echo "  ✗ .NET 9 Runtime"
+    [ "$MAUI11_INSTALLED" = true ] && echo "  ✓ MAUI workload (.NET 11)" || echo "  ✗ MAUI workload (.NET 11)"
+    [ "$MAUI10_INSTALLED" = true ] && echo "  ✓ MAUI workload (.NET 10)" || echo "  ✗ MAUI workload (.NET 10)"
+    [ "$XCODE_INSTALLED" = true ] && echo "  ✓ Xcode 27.2+" || echo "  ✗ Xcode 27.2+"
     [ "$CLI_TOOLS_INSTALLED" = true ] && echo "  ✓ Command Line Tools" || echo "  ✗ Command Line Tools"
     [ "$IOS_SIMULATOR_AVAILABLE" = true ] && echo "  ✓ iOS Simulator" || echo "  ✗ iOS Simulator"
-    [ "$JAVA_INSTALLED" = true ] && echo "  ✓ Java JDK 17+" || echo "  ✗ Java JDK 17+"
+    [ "$JAVA_INSTALLED" = true ] && echo "  ✓ Java JDK 21+" || echo "  ✗ Java JDK 21+"
     [ "$ANDROID_SDK_INSTALLED" = true ] && echo "  ✓ Android SDK" || echo "  ✗ Android SDK"
     [ "$ANDROID_AVD_AVAILABLE" = true ] && echo "  ✓ Android AVD" || echo "  ✗ Android AVD"
     [ "$PYTHON_INSTALLED" = true ] && echo "  ✓ Python 3" || echo "  ✗ Python 3"
@@ -1123,14 +1251,14 @@ Examples:
   ./setup.sh --verify-only      # Only run verification
 
 Required Dependencies:
-  • .NET 10 SDK
-  • MAUI workload
-  • Xcode 15.0+ with Command Line Tools
+  • .NET 11 SDK (11.0.1xx), .NET 10 SDK (10.0.4xx+), and .NET 9 Runtime
+  • MAUI workloads for both .NET 11 and .NET 10
+  • Xcode 27.2+ with Command Line Tools
   • iOS Simulator
-  • Java JDK 17+
-  • Android SDK
+  • Java JDK 21+
+  • Android SDK (platforms;android-35, android-36, android-37.0, build-tools;37.0.0)
   • Android Virtual Device (AVD)
-  • Python 3 (for Android dependency resolution scripts)
+  • Python 3 (for NuGet merging and Android dependency resolution scripts)
 
 For more information, see CONTRIBUTING.md
 EOF
