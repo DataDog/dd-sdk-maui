@@ -3,8 +3,10 @@
   <Import Project="..\StripTransitiveJni.targets" />
 
   <PropertyGroup>
-    <TargetFrameworks>net9.0-android;net10.0-android</TargetFrameworks>
-    <SupportedOSPlatformVersion>23</SupportedOSPlatformVersion>
+    <TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">net11.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="!$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">net9.0-android;net10.0-android</TargetFrameworks>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.StartsWith('net11.0'))">24.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="!$(TargetFramework.StartsWith('net11.0'))">23.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- Use class-parse for Kotlin support -->
@@ -35,9 +37,19 @@
     -->
     <None Include="build\Datadog.Android.Binding.targets"
           Pack="true"
+          Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
+          PackagePath="buildTransitive\net11.0-android\" />
+    <None Include="proguard\datadog-merged.pro"
+          Pack="true"
+          Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
+          PackagePath="buildTransitive\net11.0-android\proguard\" />
+    <None Include="build\Datadog.Android.Binding.targets"
+          Pack="true"
+          Condition="!$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
           PackagePath="buildTransitive\net9.0-android\;buildTransitive\net10.0-android\" />
     <None Include="proguard\datadog-merged.pro"
           Pack="true"
+          Condition="!$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))"
           PackagePath="buildTransitive\net9.0-android\proguard\;buildTransitive\net10.0-android\proguard\" />
   </ItemGroup>
 

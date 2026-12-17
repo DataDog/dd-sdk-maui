@@ -6,7 +6,7 @@
     differs from the test project's own assembly.
   -->
   <PropertyGroup>
-    <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net9.0;net10.0;net11.0</TargetFrameworks>
     <RootNamespace>Datadog.Maui.Tests.Fixtures.CrossAssembly</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
