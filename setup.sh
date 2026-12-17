@@ -364,28 +364,45 @@ missing_android_sdk_packages() {
     fi
 }
 
-resolve_android_sdkmanager() {
+resolve_android_cmdline_tool() {
     local android_home="$1"
-    if [ -x "$android_home/cmdline-tools/latest/bin/sdkmanager" ]; then
-        echo "$android_home/cmdline-tools/latest/bin/sdkmanager"
+    local tool="$2"
+    if [ -x "$android_home/cmdline-tools/latest/bin/$tool" ]; then
+        echo "$android_home/cmdline-tools/latest/bin/$tool"
         return 0
     fi
     local candidate
-    for candidate in "$android_home"/cmdline-tools/*/bin/sdkmanager; do
+    for candidate in "$android_home"/cmdline-tools/*/bin/"$tool"; do
         if [ -x "$candidate" ]; then
             echo "$candidate"
             return 0
         fi
     done
-    if command -v sdkmanager &> /dev/null; then
-        command -v sdkmanager
+    if command -v "$tool" &> /dev/null; then
+        command -v "$tool"
         return 0
     fi
     return 1
 }
 
+resolve_android_cmdline_bin() {
+    local android_home="$1"
+    if [ -d "$android_home/cmdline-tools/latest/bin" ]; then
+        echo "$android_home/cmdline-tools/latest/bin"
+        return 0
+    fi
+    local candidate
+    for candidate in "$android_home"/cmdline-tools/*/bin; do
+        if [ -d "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    echo "$android_home/cmdline-tools/latest/bin"
+}
+
 check_android_sdk() {
-    if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME" ]; then
+    if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ]; then
         local missing
         missing=$(missing_android_sdk_packages "$ANDROID_HOME" | paste -sd ', ' -)
         if [ -z "$missing" ]; then
@@ -823,6 +840,14 @@ install_java_jdk() {
 
 configure_android_env() {
     local android_home="$1"
+    local cmdline_bin
+    cmdline_bin=$(resolve_android_cmdline_bin "$android_home")
+
+    # Set for current session even if shell profile already defines ANDROID_HOME
+    export ANDROID_HOME="$android_home"
+    export PATH="$PATH:$ANDROID_HOME/platform-tools"
+    export PATH="$PATH:$ANDROID_HOME/emulator"
+    export PATH="$PATH:$cmdline_bin"
 
     # Detect shell profile based on user's login shell (not the script interpreter)
     local shell_rc
@@ -842,6 +867,11 @@ configure_android_env() {
 
     echo "Configuring Android environment variables in $shell_rc"
 
+    local cmdline_rc_path="$cmdline_bin"
+    if [[ "$cmdline_bin" == "$android_home/"* ]]; then
+        cmdline_rc_path="\$ANDROID_HOME/${cmdline_bin#"$android_home/"}"
+    fi
+
     # Add to shell profile
     cat >> "$shell_rc" << EOF
 
@@ -849,17 +879,11 @@ configure_android_env() {
 export ANDROID_HOME="$android_home"
 export PATH="\$PATH:\$ANDROID_HOME/platform-tools"
 export PATH="\$PATH:\$ANDROID_HOME/emulator"
-export PATH="\$PATH:\$ANDROID_HOME/cmdline-tools/latest/bin"
+export PATH="\$PATH:$cmdline_rc_path"
 EOF
 
     echo "✓ Environment variables added to $shell_rc"
     echo "Note: Restart your terminal or run: source $shell_rc"
-
-    # Set for current session
-    export ANDROID_HOME="$android_home"
-    export PATH="$PATH:$ANDROID_HOME/platform-tools"
-    export PATH="$PATH:$ANDROID_HOME/emulator"
-    export PATH="$PATH:$ANDROID_HOME/cmdline-tools/latest/bin"
 
     return 0
 }
@@ -874,9 +898,14 @@ install_android_sdk() {
         [ -n "$pkg" ] && packages_to_install+=("$pkg")
     done < <(missing_android_sdk_packages "$android_home")
 
-    # Idempotency: skip only when every required package is already present
-    if [ "$ANDROID_SDK_INSTALLED" = true ] && [ ${#packages_to_install[@]} -eq 0 ]; then
-        echo "Android SDK is already installed with all required packages, skipping."
+    # Idempotency: when every required package is already present, never invoke sdkmanager --install
+    if [ ${#packages_to_install[@]} -eq 0 ]; then
+        if [ "$ANDROID_SDK_INSTALLED" = true ]; then
+            echo "Android SDK is already installed with all required packages, skipping."
+        else
+            echo "Android SDK at $android_home already has all required packages; configuring environment..."
+            configure_android_env "$android_home"
+        fi
         return 0
     fi
 
@@ -897,7 +926,7 @@ install_android_sdk() {
     mkdir -p "$android_home"
 
     local sdkmanager=""
-    sdkmanager=$(resolve_android_sdkmanager "$android_home" || true)
+    sdkmanager=$(resolve_android_cmdline_tool "$android_home" "sdkmanager" || true)
 
     if [ -z "$sdkmanager" ]; then
         # Download command-line tools when sdkmanager is not already present
@@ -925,7 +954,7 @@ install_android_sdk() {
 
     # Configure environment for installation
     export ANDROID_HOME="$android_home"
-    export PATH="$PATH:$ANDROID_HOME/cmdline-tools/latest/bin"
+    export PATH="$PATH:$(dirname "$sdkmanager")"
 
     if [ "$is_fresh_install" = true ]; then
         packages_to_install+=("emulator" "system-images;android-36;google_apis;arm64-v8a")
@@ -959,9 +988,15 @@ accept_android_licenses() {
         return 1
     fi
 
+    local sdkmanager=""
+    sdkmanager=$(resolve_android_cmdline_tool "$ANDROID_HOME" "sdkmanager" || true)
+    if [ -z "$sdkmanager" ]; then
+        echo "✗ Could not find sdkmanager under $ANDROID_HOME/cmdline-tools or PATH"
+        return 1
+    fi
+
     # Check if licenses already accepted (idempotency)
-    local sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-    if "$sdkmanager" --licenses 2>&1 | grep -q "All SDK package licenses accepted"; then
+    if "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses 2>&1 | grep -q "All SDK package licenses accepted"; then
         echo "Android SDK licenses already accepted, skipping."
         return 0
     fi
@@ -969,12 +1004,12 @@ accept_android_licenses() {
     echo ""
     echo "Accepting Android SDK licenses..."
 
-    if yes | "$sdkmanager" --licenses > /dev/null 2>&1; then
+    if yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1; then
         echo "✓ Android SDK licenses accepted"
         return 0
     else
         echo "✗ Failed to accept licenses"
-        echo "Try manually: \$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses"
+        echo "Try manually: $sdkmanager --sdk_root=\"$ANDROID_HOME\" --licenses"
         return 1
     fi
 }
@@ -999,14 +1034,21 @@ create_android_avd() {
 
     local avd_name="Pixel_7_API_36"
     local system_image="system-images;android-36;google_apis;arm64-v8a"
-    local sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-    local avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+    local sdkmanager=""
+    local avdmanager=""
+    sdkmanager=$(resolve_android_cmdline_tool "$ANDROID_HOME" "sdkmanager" || true)
+    avdmanager=$(resolve_android_cmdline_tool "$ANDROID_HOME" "avdmanager" || true)
+
+    if [ -z "$sdkmanager" ] || [ -z "$avdmanager" ]; then
+        echo "✗ Could not find Android cmdline-tools (sdkmanager/avdmanager) under $ANDROID_HOME/cmdline-tools or PATH"
+        return 1
+    fi
 
     # Ensure system image is installed
     echo "Ensuring system image is installed..."
-    if ! "$sdkmanager" "$system_image" 2>&1; then
+    if ! "$sdkmanager" --sdk_root="$ANDROID_HOME" "$system_image" 2>&1; then
         echo "✗ Failed to install system image: $system_image"
-        echo "Try manually: $sdkmanager \"$system_image\""
+        echo "Try manually: $sdkmanager --sdk_root=\"$ANDROID_HOME\" \"$system_image\""
         return 1
     fi
 
