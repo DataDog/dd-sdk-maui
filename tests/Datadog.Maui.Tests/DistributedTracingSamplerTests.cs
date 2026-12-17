@@ -146,4 +146,56 @@ public class DistributedTracingSamplerTests
         Assert.True(DistributedTracingSampler.ShouldSample(
             50.0, null, 15352856648520921629UL, sessionSampleRate: 0.0));
     }
+
+    // ── EffectiveSampleRate (reported as _dd.rule_psr) ────────────────────────
+
+    [Theory]
+    // with a session: session rate × trace rate
+    [InlineData("00000000-0000-0000-0000-000000000469", 50.0, 50.0, 25.0)]
+    [InlineData("00000000-0000-0000-0000-000000000469", 50.0, 80.0, 40.0)]
+    // 100% session leaves the trace rate unchanged
+    [InlineData("00000000-0000-0000-0000-000000000469", 100.0, 50.0, 50.0)]
+    [InlineData("00000000-0000-0000-0000-000000000469", 0.0, 50.0, 0.0)]
+    // no session, or an unparseable one: the trace rate, session rate ignored
+    [InlineData(null, 50.0, 50.0, 50.0)]
+    [InlineData("not-a-uuid-zzzz", 50.0, 50.0, 50.0)]
+    [InlineData("", 50.0, 50.0, 50.0)]
+    // out-of-range rates are clamped
+    [InlineData("00000000-0000-0000-0000-000000000469", 150.0, 50.0, 50.0)]
+    [InlineData(null, 50.0, 120.0, 100.0)]
+    [InlineData(null, 50.0, -5.0, 0.0)]
+    public void EffectiveSampleRate_ReturnsRateTheDecisionUses(
+        string? sessionId, double sessionSampleRate, double traceSampleRate, double expected)
+    {
+        Assert.Equal(expected,
+            DistributedTracingSampler.EffectiveSampleRate(traceSampleRate, sessionId, sessionSampleRate),
+            precision: 10);
+    }
+
+    [Fact]
+    public void EffectiveSampleRate_MatchesShouldSampleThreshold()
+    {
+        // Sampling at the effective rate with no further rebasing must give the same decision as
+        // ShouldSample with the original rates, so the reported rate is the one actually used.
+        var rates = new[] { (50.0, 50.0), (50.0, 80.0), (100.0, 20.0), (30.0, 100.0), (10.0, 10.0) };
+
+        foreach (var (sessionRate, traceRate) in rates)
+        {
+            for (int i = 0; i < 500; i++)
+            {
+                var sessionId = $"aaaaaaaa-0000-0000-0000-{i * 7919:x12}";
+                var traceIdLow = unchecked((ulong)i * 0x9E3779B97F4A7C15UL);
+
+                var effective = DistributedTracingSampler.EffectiveSampleRate(traceRate, sessionId, sessionRate);
+                Assert.Equal(
+                    DistributedTracingSampler.ShouldSample(traceRate, sessionId, traceIdLow, sessionRate),
+                    DistributedTracingSampler.ShouldSample(effective, sessionId, traceIdLow, 100.0));
+
+                var effectiveNoSession = DistributedTracingSampler.EffectiveSampleRate(traceRate, null, sessionRate);
+                Assert.Equal(
+                    DistributedTracingSampler.ShouldSample(traceRate, null, traceIdLow, sessionRate),
+                    DistributedTracingSampler.ShouldSample(effectiveNoSession, null, traceIdLow));
+            }
+        }
+    }
 }

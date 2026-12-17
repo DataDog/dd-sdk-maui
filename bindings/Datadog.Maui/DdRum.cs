@@ -224,7 +224,7 @@ namespace Datadog.Maui
                 ["trackUserInteractions"] = config.AutomaticActionTracking,
                 ["trackResources"] = config.AutomaticResourceTracking,
                 ["trackViewsManually"] = !config.AutomaticViewTracking,
-                ["useFirstPartyHosts"] = DdSdk.Configuration?.FirstPartyHosts != null && DdSdk.Configuration.FirstPartyHosts.Count > 0,
+                ["useFirstPartyHosts"] = DdSdk.FirstPartyHosts != null && DdSdk.FirstPartyHosts.Count > 0,
             };
 
             var longTasksEnabled = config.NativeLongTaskThresholdMs > 0;

@@ -26,6 +26,10 @@ namespace Datadog.Maui.AutoTracking
         // Sampling decision set by DistributedTracingSampler.
         public bool IsSampled { get; init; }
 
+        // Rate (percentage 0–100) the sampling decision was made at, reported as _dd.rule_psr.
+        // Captured at request start, since the session can change before the request finishes.
+        public double EffectiveSampleRate { get; init; }
+
         // ── Formatters (aligned with RN TracingIdFormat) ─────────────────────
 
         // x-datadog-trace-id: low 64 bits as decimal  (TracingIdFormat.lowDecimal)
@@ -86,12 +90,10 @@ namespace Datadog.Maui.AutoTracking
 
         /// <summary>Returns a copy with IsSampled set to the given value.</summary>
         public TracingContext WithSampled(bool sampled)
-            => new TracingContext
-            {
-                TraceIdHigh = TraceIdHigh,
-                TraceIdLow = TraceIdLow,
-                SpanId = SpanId,
-                IsSampled = sampled,
-            };
+            => this with { IsSampled = sampled };
+
+        /// <summary>Returns a copy with the sampling decision and the rate it was made at.</summary>
+        public TracingContext WithSampling(bool sampled, double effectiveSampleRate)
+            => this with { IsSampled = sampled, EffectiveSampleRate = effectiveSampleRate };
     }
 }

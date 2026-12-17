@@ -43,7 +43,8 @@ namespace Datadog.Maui.AutoTracking
         {
             ResourceTraceSampleRate = Math.Clamp(resourceTraceSampleRate, 0.0, 100.0);
             SessionSampleRate = Math.Clamp(sessionSampleRate, 0.0, 100.0);
-            _hostMatcher = new FirstPartyHostMatcher(DdSdk.Configuration?.FirstPartyHosts);
+            // The snapshot taken at DdSdk.Initialize, so this matches the hosts the native SDKs got.
+            _hostMatcher = new FirstPartyHostMatcher(DdSdk.FirstPartyHosts);
         }
 
         /// <summary>
@@ -127,7 +128,10 @@ namespace Datadog.Maui.AutoTracking
                 var sessionId = DdRum.GetCurrentSessionId();
                 var isSampled = DistributedTracingSampler.ShouldSample(
                     ResourceTraceSampleRate, sessionId, ctx.TraceIdLow, SessionSampleRate);
-                ctx = ctx.WithSampled(isSampled);
+                // Computed now, not at stop: the session can change before the request finishes.
+                var effectiveSampleRate = DistributedTracingSampler.EffectiveSampleRate(
+                    ResourceTraceSampleRate, sessionId, SessionSampleRate);
+                ctx = ctx.WithSampling(isSampled, effectiveSampleRate);
 
                 TracingHeaderWriter.Write(request, ctx, headerTypes);
                 request.Options.Set(TracingContextOption, (TracingContext?)ctx);
@@ -167,7 +171,7 @@ namespace Datadog.Maui.AutoTracking
                 var ctx = tracingCtx.Value;
                 additionalAttributes["_dd.trace_id"] = ctx.TraceIdPaddedHex;
                 additionalAttributes["_dd.span_id"] = ctx.SpanIdDecimal;
-                additionalAttributes["_dd.rule_psr"] = ResourceTraceSampleRate / 100.0;
+                additionalAttributes["_dd.rule_psr"] = ctx.EffectiveSampleRate / 100.0;
             }
 
             // Attach error context set by OnRequestException (for failed requests)

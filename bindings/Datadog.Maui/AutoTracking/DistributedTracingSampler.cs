@@ -39,18 +39,28 @@ namespace Datadog.Maui.AutoTracking
             if (traceSampleRate <= 0.0) return false;
 
             var sessionLowBits = ParseSessionIdLowBits(sessionId);
-            if (sessionLowBits.HasValue)
-            {
-                var combinedSampleRate = ClampRate(sessionSampleRate) * (ClampRate(traceSampleRate) / 100.0);
-                if (combinedSampleRate >= 100.0) return true;
+            var effectiveSampleRate = EffectiveSampleRate(sessionLowBits, traceSampleRate, sessionSampleRate);
+            if (effectiveSampleRate >= 100.0) return true;
 
-                return IsSampled(sessionLowBits.Value, GetMaxSampledTraceId(combinedSampleRate));
-            }
-
-            if (traceSampleRate >= 100.0) return true;
-
-            return IsSampled(traceIdLow, GetMaxSampledTraceId(traceSampleRate));
+            var seed = sessionLowBits ?? traceIdLow;
+            return IsSampled(seed, GetMaxSampledTraceId(effectiveSampleRate));
         }
+
+        /// <summary>
+        /// Returns the sample rate (percentage 0–100) that <see cref="ShouldSample"/> applies for
+        /// the same inputs: <c>sessionSampleRate × traceSampleRate / 100</c> when the session ID
+        /// parses, the trace rate otherwise. Reported as <c>_dd.rule_psr</c> so the backend sees
+        /// the rate the decision actually used.
+        /// </summary>
+        internal static double EffectiveSampleRate(double traceSampleRate, string? sessionId,
+            double sessionSampleRate = 100.0)
+            => EffectiveSampleRate(ParseSessionIdLowBits(sessionId), traceSampleRate, sessionSampleRate);
+
+        private static double EffectiveSampleRate(ulong? sessionLowBits, double traceSampleRate,
+            double sessionSampleRate)
+            => sessionLowBits.HasValue
+                ? ClampRate(sessionSampleRate) * (ClampRate(traceSampleRate) / 100.0)
+                : ClampRate(traceSampleRate);
 
         // ulong multiplication overflows naturally (mod 2^64)
         private static bool IsSampled(ulong lowBits, ulong maxSampledId)

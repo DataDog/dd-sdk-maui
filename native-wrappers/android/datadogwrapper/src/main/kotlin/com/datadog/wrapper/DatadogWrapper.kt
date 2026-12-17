@@ -34,6 +34,18 @@ class DatadogWrapper {
         private const val TAG = "DatadogWrapper"
         private const val PROXY_AUTHORIZATION_REQUIRED_STATUS_CODE = 407
 
+        // Whether non-empty first-party hosts were set at the last initialize. The C# layer
+        // traces only requests to these hosts, so DdRum publishes the trace sample rate only
+        // when this is true. Mirrors DatadogWrapper.firstPartyHosts on iOS.
+        @Volatile
+        internal var hasFirstPartyHosts: Boolean = false
+            private set
+
+        // For testing: set the first-party hosts flag without a full initialize.
+        internal fun setHasFirstPartyHostsForTesting(value: Boolean) {
+            hasFirstPartyHosts = value
+        }
+
         // -- Mapping helpers --
 
         @JvmStatic
@@ -229,12 +241,11 @@ class DatadogWrapper {
                 }
 
                 // Configure first-party hosts for distributed tracing
-                if (firstPartyHosts != null) {
-                    val hosts = parseFirstPartyHosts(firstPartyHosts)
-                    if (hosts.isNotEmpty()) {
-                        builder.setFirstPartyHostsWithHeaderType(hosts)
-                    }
+                val hosts = firstPartyHosts?.let { parseFirstPartyHosts(it) }.orEmpty()
+                if (hosts.isNotEmpty()) {
+                    builder.setFirstPartyHostsWithHeaderType(hosts)
                 }
+                hasFirstPartyHosts = hosts.isNotEmpty()
 
                 // Native crash reporting covers Java crashes (the SDK's JVM handler) and C/C++
                 // crashes (NDK). C# crashes are reported by the MAUI layer, which reports them

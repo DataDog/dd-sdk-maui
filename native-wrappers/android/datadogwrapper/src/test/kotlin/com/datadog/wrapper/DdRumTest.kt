@@ -25,6 +25,10 @@ import com.datadog.android.rum.configuration.VitalsUpdateFrequency
 import com.datadog.android.rum.ExperimentalRumApi
 import com.datadog.android.rum.operations.FailureReason
 import com.datadog.android.rum.tracking.ActivityViewTrackingStrategy
+import com.datadog.android.trace.DatadogTracing
+import com.datadog.android.trace.GlobalDatadogTracer
+import com.datadog.android.trace.Trace
+import com.datadog.android.trace.TraceConfiguration
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -50,6 +54,8 @@ class DdRumTest {
     @Before
     fun setUp() {
         DdRum.resetForTesting()
+        // The C# layer traces only first-party hosts, so most tests run with them configured.
+        DatadogWrapper.setHasFirstPartyHostsForTesting(true)
 
         mockkStatic(Rum::class)
         mockkStatic(Datadog::class)
@@ -79,6 +85,7 @@ class DdRumTest {
 
     @After
     fun tearDown() {
+        DatadogWrapper.setHasFirstPartyHostsForTesting(false)
         unmockkAll()
     }
 
@@ -138,6 +145,56 @@ class DdRumTest {
         assertEquals(2, writes.size)
         assertEquals(100.0f, writes[0][DdRum.TRACE_SAMPLE_RATE_KEY])
         assertEquals(0.0f, writes[1][DdRum.TRACE_SAMPLE_RATE_KEY])
+    }
+
+    @Test
+    fun `enableRum without first-party hosts does not register stand-in or publish trace sample rate`() {
+        DatadogWrapper.setHasFirstPartyHostsForTesting(false)
+        val featureCore = mockk<FeatureSdkCore>(relaxed = true)
+        every { Datadog.getInstance() } returns featureCore
+        every { featureCore.getFeature(Feature.TRACING_FEATURE_NAME) } returns null
+
+        DdRum.enableRum(mapOf("applicationId" to "app-id", "resourceTraceSampleRate" to 20.0))
+
+        verify { Rum.enable(any(), any()) }
+        verify(exactly = 0) { featureCore.registerFeature(any()) }
+        verify(exactly = 0) { featureCore.updateFeatureContext(any(), any(), any()) }
+    }
+
+    @Test
+    fun `enableRum then enableTrace with first-party hosts keeps trace sample rate on the real feature`() {
+        mockkStatic(Trace::class)
+        mockkStatic(DatadogTracing::class)
+        mockkStatic(GlobalDatadogTracer::class)
+        mockkConstructor(TraceConfiguration.Builder::class)
+        every { anyConstructed<TraceConfiguration.Builder>().build() } returns mockk(relaxed = true)
+        every { DatadogTracing.newTracerBuilder(any()) } returns mockk(relaxed = true)
+        every { GlobalDatadogTracer.registerIfAbsent(any()) } returns true
+        every { GlobalDatadogTracer.get() } returns mockk(relaxed = true)
+
+        // Models the core: context writes go to the registered tracing feature, and
+        // Trace.enable replaces the stand-in with the real feature and an empty context.
+        val featureCore = mockk<FeatureSdkCore>(relaxed = true)
+        every { Datadog.getInstance() } returns featureCore
+        var tracingFeature: FeatureScope? = null
+        var context = mutableMapOf<String, Any?>()
+        every { featureCore.getFeature(Feature.TRACING_FEATURE_NAME) } answers { tracingFeature }
+        every { featureCore.registerFeature(any()) } answers { tracingFeature = mockk() }
+        every { featureCore.getFeatureContext(Feature.TRACING_FEATURE_NAME, any()) } answers { context }
+        every { featureCore.updateFeatureContext(Feature.TRACING_FEATURE_NAME, any(), any()) } answers {
+            thirdArg<(MutableMap<String, Any?>) -> Unit>().invoke(context)
+        }
+        every { Trace.enable(any(), any()) } answers {
+            tracingFeature = mockk()
+            context = mutableMapOf()
+        }
+
+        DdRum.enableRum(mapOf("applicationId" to "app-id", "resourceTraceSampleRate" to 20.0))
+        DdTrace.enableTrace(customEndpoint = null)
+
+        verify(exactly = 1) { featureCore.registerFeature(any()) }
+        assertEquals(20.0f, context[DdRum.TRACE_SAMPLE_RATE_KEY])
+        DdTrace.resetForTesting()
     }
 
     @Test
