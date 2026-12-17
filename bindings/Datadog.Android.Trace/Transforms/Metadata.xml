@@ -2,4 +2,15 @@
 <metadata>
   <!-- Auto-generated implementor fails: method signatures use Kotlin-internal types not in public API -->
   <remove-node path="/api/package[@name='com.datadog.android.trace']/interface[@name='NetworkTracedRequestListener']" />
+
+  <!-- In .NET 11 (Microsoft.Android.Sdk 37+), Bind="false" AARs (dd-sdk-android-trace-api) are passed
+       to class-parse as ReferenceJars, causing generator to emit C# signatures referencing unbound
+       Com.Datadog.Android.Trace.Api.* types. Remove internal packages and the classes whose public API
+       exposes those unbound trace-api types (all trace calls go through the Kotlin wrapper). -->
+  <remove-node path="/api/package[@name='com.datadog.android.trace.internal']" />
+  <remove-node path="/api/package[@name='com.datadog.android.trace.internal.net']" />
+  <remove-node path="/api/package[@name='com.datadog.android.trace']/class[@name='DatadogTracing']" />
+  <remove-node path="/api/package[@name='com.datadog.android.trace']/class[@name='GlobalDatadogTracer']" />
+  <remove-node path="/api/package[@name='com.datadog.android.trace']/class[@name='SpanExtKt']" />
+  <remove-node path="/api/package[@name='com.datadog.android.trace']/interface[@name='InternalCoreWriterProvider']" />
 </metadata>
