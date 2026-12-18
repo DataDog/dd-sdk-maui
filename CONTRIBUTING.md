@@ -33,43 +33,48 @@ This guide will help you set up your development environment, understand the bui
 ### Required Software
 
 **macOS Development Machine** (required for iOS development):
-- macOS 13.0+ (Ventura or later)
-- Xcode 15.0+ with Command Line Tools
-- .NET 10 SDK (10.0.100 or later)
-- Android SDK (for Android development)
+- macOS 26.6+ (Tahoe or later)
+- Xcode 27.2+ with Command Line Tools
+- .NET 11 SDK (`11.0.1xx`) + .NET 10 SDK (`10.0.4xx`) with MAUI workloads installed under both bands, plus the .NET 9 runtime
+- Android SDK (platforms `android-35`, `android-36`, `android-37.0` and `build-tools;37.0.0`)
+- Java JDK 21+ (for Android)
 
 **Tools and SDKs**:
 
-1. **.NET 10 SDK** (10.0.100 or later)
+1. **.NET 11 SDK (`11.0.1xx`) + .NET 10 SDK (`10.0.4xx`) + .NET 9 Runtime**
    ```bash
-   # Download from https://dotnet.microsoft.com/download
+   # Download from https://dotnet.microsoft.com/download (or run ./setup.sh)
    # Verify installation (run from the repository root):
-   dotnet --version  # Should show 10.0.x
+   dotnet --version     # Should show 11.0.1xx (pinned by global.json)
+   dotnet --list-sdks   # Should include both 10.0.4xx and 11.0.1xx
+   dotnet --list-runtimes  # Should include Microsoft.NETCore.App 9.x, 10.x, and 11.x
    ```
-   The repository's `global.json` pins the SDK to 10.0.x, so `dotnet` commands inside the repo
-   won't use a .NET 9 or .NET 11 SDK even if one is installed. The .NET 10 SDK still builds the
-   `net9.0-*` target frameworks, so you don't need the .NET 9 SDK.
+   The repository's `global.json` pins the default SDK to `11.0.100` (`rollForward: latestFeature`).
+   Because `.NET 9` mobile workloads are no longer shipped in the `.NET 11` SDK band, `./build.sh`
+   and the example scripts invoke `.NET 10` (`10.0.4xx`) via a temporary `global.json` for `net9.0-*`
+   and `net10.0-*` builds, then merge the resulting `.nupkg`s with the `.NET 11` pass via `merge-nupkgs.py`.
+   The `.NET 9` runtime is required for `./check.sh --maui --net9`.
 
-2. **Xcode** (for iOS)
+2. **Xcode 27.2+** (for iOS)
    ```bash
-   # Install from Mac App Store
+   # Install from Mac App Store / Apple Developer Downloads
    # Install Command Line Tools:
    xcode-select --install
    ```
 
-3. **Android SDK**
+3. **Android SDK** (API 35, API 36, API 37.0, and Build-Tools 37.0.0)
    ```bash
-   # Install via Android Studio or Visual Studio
-   # Set ANDROID_HOME environment variable:
+   # Install via Android Studio or sdkmanager (automated by ./setup.sh):
+   # platforms;android-35, platforms;android-36, platforms;android-37.0, build-tools;37.0.0
    export ANDROID_HOME=$HOME/Library/Android/sdk
    export PATH=$PATH:$ANDROID_HOME/emulator
    export PATH=$PATH:$ANDROID_HOME/platform-tools
    ```
 
-4. **Java JDK 17+** (for Android)
+4. **Java JDK 21+** (for Android)
    ```bash
    # Install via Homebrew:
-   brew install openjdk@17
+   brew install openjdk@21
    ```
 
 ### Optional Tools
@@ -326,33 +331,31 @@ Options:
 
 3. **Build** (with `--no-restore` to avoid redundant restores):
    ```bash
-   # iOS (.NET 10)
-   dotnet build -f net10.0-ios --no-restore
+   # iOS (.NET 11 — uses repo global.json)
+   dotnet build -f net11.0-ios --no-restore
 
-   # Android (.NET 10)
-   dotnet build -f net10.0-android --no-restore
-
-   # iOS (.NET 9)
-   dotnet build -f net9.0-ios --no-restore
-
-   # Android (.NET 9)
-   dotnet build -f net9.0-android --no-restore
+   # Android (.NET 11 — uses repo global.json)
+   dotnet build -f net11.0-android --no-restore
    ```
 
 4. **Run** (if `--run` flag provided):
    ```bash
-   # iOS
-   dotnet build -t:Run -f net10.0-ios --no-restore
+   # iOS (.NET 11)
+   dotnet build -t:Run -f net11.0-ios --no-restore
 
-   # Android
-   dotnet build -t:Run -f net10.0-android -p:AndroidAttachDebugger=false --no-restore
+   # Android (.NET 11)
+   dotnet build -t:Run -f net11.0-android -p:AndroidAttachDebugger=false --no-restore
    ```
 
-   Or use the `build.sh` script which also supports `--net9`:
+   Or use the `build.sh` script, which defaults to `.NET 11` and routes `--net10` / `--net9`
+   through the `.NET 10` (`10.0.4xx`) SDK automatically:
    ```bash
-   ./build.sh --ios --run           # .NET 10 (default)
-   ./build.sh --ios --run --net9    # .NET 9
-   ./build.sh --android --run --net9
+   ./build.sh --ios --run             # .NET 11 (default)
+   ./build.sh --android --run         # .NET 11 (default)
+   ./build.sh --ios --run --net10     # .NET 10
+   ./build.sh --android --run --net10 # .NET 10
+   ./build.sh --ios --run --net9      # .NET 9
+   ./build.sh --android --run --net9  # .NET 9
    ```
 
 The build script always cleans `obj/` and the NuGet cache to prevent stale restore data from causing build failures after SDK rebuilds.

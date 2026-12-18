@@ -5,7 +5,7 @@
 This document provides a comprehensive technical specification for the Datadog SDK .NET MAUI bindings. It describes the architecture, implementation details, build process, and design decisions.
 
 **Version**: See `versions.properties` for current SDK and native SDK versions
-**Target Frameworks**: net10.0-ios, net10.0-android
+**Target Frameworks**: net9.0-ios, net9.0-android, net10.0-ios, net10.0-android, net11.0-ios, net11.0-android
 **Status**: Core SDK configuration complete, Logs module functional, Trace module functional, RUM module with error tracking, crash reporting, and automatic resource tracking complete
 
 
@@ -524,7 +524,7 @@ Remove duplicate types from transitive dependencies:
 
 Android bindings auto-generate C# from Java/Kotlin bytecode.
 
-**Example Output** (`obj/Release/net10.0-android/generated/src/Datadog.Android.Binding.DatadogWrapper.cs`):
+**Example Output** (`obj/Release/net11.0-android/generated/src/Datadog.Android.Binding.DatadogWrapper.cs`):
 ```csharp
 namespace Datadog.Android.Binding {
 
@@ -784,7 +784,8 @@ Type marshaling: on Android, `context` passes as `Map<String, String>` directly;
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net10.0-ios;net10.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">net11.0-ios;net11.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="!$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">net9.0-ios;net9.0-android;net10.0-ios;net10.0-android</TargetFrameworks>
     <RootNamespace>Datadog.Maui</RootNamespace>
     <PackageId>Datadog.Maui</PackageId>
     <Version>0.0.1</Version>
@@ -825,21 +826,23 @@ Type marshaling: on Android, `context` passes as `Map<String, String>` directly;
 2. Android Native Wrapper
    └─> Gradle → AAR
 
-3. iOS C# Binding
-   └─> dotnet build + pack → NuGet (.nupkg)
+3. iOS C# Binding (dual-SDK: SDK 10 net9/net10 + SDK 11 net11 → merge-nupkgs.py)
+   └─> dotnet build + pack + merge → NuGet (.nupkg)
 
-4. Android C# Bindings (sequential)
+4. Android C# Bindings (sequential; dual-SDK + merge-nupkgs.py per package)
    ├─> Datadog.Android.Internal → NuGet
    ├─> Datadog.Android.Core → NuGet
    ├─> Datadog.Android.Logs → NuGet
    ├─> Datadog.Android.Trace → NuGet
+   ├─> Datadog.Android.Rum → NuGet
+   ├─> Datadog.Android.SessionReplay → NuGet
    └─> Datadog.Android.Binding → NuGet
 
-5. Meta-package
+5. Meta-package (dual-SDK + merge-nupkgs.py)
    └─> Datadog.Maui → NuGet
 ```
 
-**Output**: All NuGet packages in `./local-packages/`
+**Output**: Multi-targeted (`net9.0-*`, `net10.0-*`, `net11.0-*`) NuGet packages in `./local-packages/`
 
 ### Example Build Script (`./example/build.sh`)
 
@@ -854,8 +857,8 @@ Type marshaling: on Android, `context` passes as `Map<String, String>` directly;
 1. Clean `bin/` and `obj/` directories
 2. Clear NuGet global cache for `Datadog.*` packages
 3. `dotnet restore`
-4. `dotnet build -f net10.0-{platform} --no-restore`
-5. If `--run`: `dotnet build -t:Run -f net10.0-{platform} --no-restore`
+4. `dotnet build -f net{9|10|11}.0-{platform} --no-restore` (defaults to `net11.0`; `--net10`/`--net9` invoke SDK `10.0.4xx`)
+5. If `--run`: `dotnet build -t:Run -f net{9|10|11}.0-{platform} --no-restore`
 
 ## Local Development Workflow
 
@@ -1222,7 +1225,7 @@ The SDK automatically tracks MAUI page navigations and user interactions when en
 
 3. **Minimum OS versions**
    - iOS: 15.0+ (dd-sdk-ios requirement, raised in dd-sdk-ios 3.17.0)
-   - Android: API 23+ (dd-sdk-android requirement)
+   - Android: API 23+ on .NET 9 / .NET 10 (`dd-sdk-android` requirement); API 24+ on .NET 11 (.NET 11 Android minimum)
 
 ## Roadmap
 

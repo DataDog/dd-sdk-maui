@@ -143,6 +143,22 @@ assert_nupkg_contains() {
     fi
 }
 
+# ── Helper: assert a TFM dependency group exists in a .nupkg's .nuspec ───────
+
+assert_nuspec_has_tfm() {
+    local label="$1"
+    local nupkg="$2"
+    local tfm_prefix="$3"
+    if unzip -p "$nupkg" "*.nuspec" 2>/dev/null | grep -q "targetFramework=\"${tfm_prefix}"; then
+        log_pass "$label"
+        return 0
+    else
+        log_fail "$label  →  missing targetFramework group '${tfm_prefix}*' in $(basename "$nupkg") .nuspec"
+        FAILED=1
+        return 1
+    fi
+}
+
 # ════════════════════════════════════════════════════════════════════════════
 # NUGET CHECKS
 # ════════════════════════════════════════════════════════════════════════════
@@ -170,29 +186,82 @@ if [ "$RUN_NUGET" = true ]; then
         assert_file "$pkg" "local-packages/$pkg" || NUGET_RESULT=1
     done
 
-    # ── 2. Android Binding NuGet structure ───────────────────────────────────
+    # ── 2. Multi-TFM NuGet completeness (net9 / net10 / net11) ───────────────
+    log_section "Multi-TFM NuGet completeness"
+
+    IOS_PKG="local-packages/Datadog.iOS.Binding.${SDK_VERSION}.nupkg"
+    if [ -f "$IOS_PKG" ]; then
+        for tfm in net9.0-ios net10.0-ios net11.0-ios; do
+            assert_nupkg_contains \
+                "Datadog.iOS.Binding lib/${tfm}*/Datadog.iOS.Binding.dll" \
+                "$IOS_PKG" \
+                "lib/${tfm}[^/]*/Datadog\.iOS\.Binding\.dll" || NUGET_RESULT=1
+            assert_nuspec_has_tfm \
+                "Datadog.iOS.Binding .nuspec group ${tfm}" \
+                "$IOS_PKG" \
+                "$tfm" || NUGET_RESULT=1
+        done
+    fi
+
+    ANDROID_PACKAGES=(
+        "Datadog.Android.Internal"
+        "Datadog.Android.Core"
+        "Datadog.Android.Logs"
+        "Datadog.Android.Trace"
+        "Datadog.Android.Rum"
+        "Datadog.Android.SessionReplay"
+        "Datadog.Android.Binding"
+    )
+
+    for pkg_id in "${ANDROID_PACKAGES[@]}"; do
+        pkg_path="local-packages/${pkg_id}.${SDK_VERSION}.nupkg"
+        if [ -f "$pkg_path" ]; then
+            for tfm in net9.0-android net10.0-android net11.0-android; do
+                assert_nupkg_contains \
+                    "${pkg_id} lib/${tfm}*/${pkg_id}.dll" \
+                    "$pkg_path" \
+                    "lib/${tfm}[^/]*/${pkg_id//./\.}\.dll" || NUGET_RESULT=1
+                assert_nuspec_has_tfm \
+                    "${pkg_id} .nuspec group ${tfm}" \
+                    "$pkg_path" \
+                    "$tfm" || NUGET_RESULT=1
+            done
+        fi
+    done
+
+    MAUI_PKG="local-packages/Datadog.Maui.${SDK_VERSION}.nupkg"
+    if [ -f "$MAUI_PKG" ]; then
+        for tfm in net9.0-ios net10.0-ios net11.0-ios net9.0-android net10.0-android net11.0-android; do
+            assert_nupkg_contains \
+                "Datadog.Maui lib/${tfm}*/Datadog.Maui.dll" \
+                "$MAUI_PKG" \
+                "lib/${tfm}[^/]*/Datadog\.Maui\.dll" || NUGET_RESULT=1
+            assert_nuspec_has_tfm \
+                "Datadog.Maui .nuspec group ${tfm}" \
+                "$MAUI_PKG" \
+                "$tfm" || NUGET_RESULT=1
+        done
+    fi
+
+    # ── 2b. Android Binding buildTransitive structure ────────────────────────
     log_section "Datadog.Android.Binding NuGet structure"
 
     BINDING_PKG="local-packages/Datadog.Android.Binding.${SDK_VERSION}.nupkg"
 
     if [ -f "$BINDING_PKG" ]; then
-        # Assembly must always be present
-        assert_nupkg_contains \
-            "lib/.../Datadog.Android.Binding.dll" \
-            "$BINDING_PKG" \
-            "lib/.*Datadog.Android.Binding.dll" || NUGET_RESULT=1
+        for tfm in net9.0-android net10.0-android net11.0-android; do
+            # .targets file — injects ProGuard rules into consuming app builds
+            assert_nupkg_contains \
+                "buildTransitive/${tfm}*/Datadog.Android.Binding.targets" \
+                "$BINDING_PKG" \
+                "buildTransitive/${tfm}[^/]*/Datadog\.Android\.Binding\.targets" || NUGET_RESULT=1
 
-        # .targets file — injects ProGuard rules into consuming app builds
-        assert_nupkg_contains \
-            "buildTransitive/Datadog.Android.Binding.targets" \
-            "$BINDING_PKG" \
-            "buildTransitive/.*Datadog.Android.Binding.targets" || NUGET_RESULT=1
-
-        # Merged ProGuard rules file — must be under buildTransitive alongside .targets
-        assert_nupkg_contains \
-            "buildTransitive/.../datadog-merged.pro" \
-            "$BINDING_PKG" \
-            "buildTransitive/.*datadog-merged.pro" || NUGET_RESULT=1
+            # Merged ProGuard rules file — must be under buildTransitive alongside .targets
+            assert_nupkg_contains \
+                "buildTransitive/${tfm}*/proguard/datadog-merged.pro" \
+                "$BINDING_PKG" \
+                "buildTransitive/${tfm}[^/]*/proguard/datadog-merged\.pro" || NUGET_RESULT=1
+        done
     else
         log_warn "Skipping structure checks — Datadog.Android.Binding.${SDK_VERSION}.nupkg not found"
         NUGET_RESULT=1

@@ -50,7 +50,7 @@ RUN_MAUI=false
 RUN_IOS=false
 RUN_ANDROID=false
 RUN_ALL=true
-DOTNET_VERSION="10"
+DOTNET_VERSION="11"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -73,6 +73,14 @@ while [[ $# -gt 0 ]]; do
             DOTNET_VERSION="9"
             shift
             ;;
+        --net10)
+            DOTNET_VERSION="10"
+            shift
+            ;;
+        --net11)
+            DOTNET_VERSION="11"
+            shift
+            ;;
         -h|--help)
             echo "Usage: ./check.sh [OPTIONS]"
             echo ""
@@ -83,11 +91,14 @@ while [[ $# -gt 0 ]]; do
             echo "  --maui             Run C# unit tests only"
             echo "  --ios              Run iOS Swift tests only"
             echo "  --android          Run Android Kotlin tests only"
-            echo "  --net9             Run C# tests against .NET 9 (default: .NET 10)"
+            echo "  --net9             Run C# tests against .NET 9 (default: .NET 11)"
+            echo "  --net10            Run C# tests against .NET 10 (default: .NET 11)"
+            echo "  --net11            Run C# tests against .NET 11 (default)"
             echo "  -h, --help         Show this help message"
             echo ""
             echo "Multiple flags can be combined:"
             echo "  ./check.sh --maui --android"
+            echo "  ./check.sh --maui --net10"
             echo "  ./check.sh --maui --net9"
             exit 0
             ;;
@@ -133,7 +144,7 @@ if [ "$RUN_MAUI" = true ]; then
     #   (dSYM, mapping and Portable PDB uploads) against a fake datadog-ci;
     # - BuildPropsTests, which evaluate the build defaults set by Datadog.Maui.props.
     # The tool targets net9.0 only, since it must run whatever the app's own TFM is, and so
-    # does this test project. It isn't part of the net9/net10 matrix above and needs its own
+    # does this test project. It isn't part of the net9/net10/net11 matrix above and needs its own
     # dotnet test invocation.
     log_info "Running dotnet test (DebugIdManifestGenerator.Tests: generator and symbol upload targets)..."
     if dotnet test "$SCRIPT_DIR/tests/DebugIdManifestGenerator.Tests/"; then

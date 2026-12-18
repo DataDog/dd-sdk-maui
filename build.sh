@@ -72,7 +72,7 @@ done
 if [ "$FORMAT_ONLY" = true ]; then
     log_section "Formatting C# Code"
     log_info "Running dotnet format..."
-    dotnet format "$SCRIPT_DIR/example.slnx"
+    dotnet format "$SCRIPT_DIR/example.slnx" --exclude "**/obj/**"
     log_info "Formatting complete"
     exit 0
 fi
@@ -80,7 +80,7 @@ fi
 if [ "$CHECK_FORMAT" = true ]; then
     log_section "Checking C# Code Formatting"
     log_info "Running dotnet format --verify-no-changes..."
-    if dotnet format "$SCRIPT_DIR/example.slnx" --verify-no-changes; then
+    if dotnet format "$SCRIPT_DIR/example.slnx" --verify-no-changes --exclude "**/obj/**"; then
         log_info "All files are formatted correctly"
     else
         log_error "Some files need formatting. Run ./build.sh --format to fix."
@@ -88,6 +88,43 @@ if [ "$CHECK_FORMAT" = true ]; then
     fi
     exit 0
 fi
+
+# Dual-SDK setup: SDK 11 (pinned in global.json) builds net11.0-*, while SDK 10
+# (10.0.4xx band, invoked from a temp directory with its own global.json) builds
+# net9.0-* and net10.0-*. merge-nupkgs.py combines both packs into local-packages/.
+WORK_TMP_DIR="$(mktemp -d)"
+SDK10_CTX_DIR="$WORK_TMP_DIR/sdk10-ctx"
+SDK10_PACK_DIR="$WORK_TMP_DIR/pack-sdk10"
+SDK11_PACK_DIR="$WORK_TMP_DIR/pack-sdk11"
+mkdir -p "$SDK10_CTX_DIR" "$SDK10_PACK_DIR" "$SDK11_PACK_DIR"
+
+cat > "$SDK10_CTX_DIR/global.json" <<'EOF'
+{
+  "sdk": {
+    "version": "10.0.400",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+EOF
+
+cleanup_temp() {
+    rm -rf "$WORK_TMP_DIR"
+}
+trap cleanup_temp EXIT
+
+run_dotnet_sdk10() {
+    (cd "$SDK10_CTX_DIR" && dotnet "$@")
+}
+
+merge_package() {
+    local pkg_name="$1"
+    local nupkg="${pkg_name}.${SDK_VERSION}.nupkg"
+    python3 "$SCRIPT_DIR/merge-nupkgs.py" \
+        "$SDK11_PACK_DIR/$nupkg" \
+        "$SDK10_PACK_DIR/$nupkg" \
+        "$SCRIPT_DIR/local-packages/$nupkg"
+}
 
 # Clean stale local packages and NuGet cache so multi-target rebuilds are picked up
 rm -rf local-packages
@@ -141,20 +178,24 @@ log_info "Android native wrapper built successfully"
 # ============================================================================
 log_section "Building iOS Binding"
 
+IOS_PROJECT="$SCRIPT_DIR/bindings/Datadog.iOS.Binding/Datadog.iOS.Binding.csproj"
 cd "$SCRIPT_DIR/bindings/Datadog.iOS.Binding"
 
-# Clean and build
 log_info "Cleaning iOS binding..."
 rm -rf bin obj
 
-log_info "Building iOS binding..."
-dotnet build -c Release
+log_info "Building & packing iOS binding (net9.0-ios, net10.0-ios via SDK 10)..."
+run_dotnet_sdk10 build "$IOS_PROJECT" -c Release
+run_dotnet_sdk10 pack "$IOS_PROJECT" -c Release --no-build -o "$SDK10_PACK_DIR"
 
-log_info "Packing iOS binding..."
-dotnet pack -c Release
+rm -rf obj
 
-log_info "Copying iOS binding to local packages..."
-cp bin/Release/*.nupkg "$SCRIPT_DIR/local-packages/"
+log_info "Building & packing iOS binding (net11.0-ios via SDK 11)..."
+dotnet build "$IOS_PROJECT" -c Release
+dotnet pack "$IOS_PROJECT" -c Release --no-build -o "$SDK11_PACK_DIR"
+
+log_info "Merging iOS binding packages into local-packages..."
+merge_package "Datadog.iOS.Binding"
 
 log_info "iOS binding built successfully"
 
@@ -176,16 +217,25 @@ ANDROID_DEPS=(
 for BINDING in "${ANDROID_DEPS[@]}"; do
     log_info "Building $BINDING..."
 
+    PROJECT="$SCRIPT_DIR/bindings/$BINDING/$BINDING.csproj"
     cd "$SCRIPT_DIR/bindings/$BINDING"
 
     rm -rf bin obj
-    # Build each TFM sequentially to avoid Maven cache file-lock contention
-    # when both net9.0-android and net10.0-android download the same AAR.
+    # Build net9.0-android and net10.0-android sequentially under SDK 10 to avoid
+    # Maven cache file-lock contention when both TFMs download the same AAR.
     for TFM in net9.0-android net10.0-android; do
-        dotnet build -c Release -f "$TFM"
+        run_dotnet_sdk10 build "$PROJECT" -c Release -f "$TFM"
     done
-    dotnet pack -c Release
-    cp bin/Release/*.nupkg "$SCRIPT_DIR/local-packages/"
+    run_dotnet_sdk10 pack "$PROJECT" -c Release --no-build -o "$SDK10_PACK_DIR"
+
+    # Clean obj so SDK 11 writes a fresh project.assets.json while preserving
+    # bin/Release/net{9,10}.0-android for downstream ProjectReferences.
+    rm -rf obj
+
+    dotnet build "$PROJECT" -c Release
+    dotnet pack "$PROJECT" -c Release --no-build -o "$SDK11_PACK_DIR"
+
+    merge_package "$BINDING"
 
     log_info "$BINDING built successfully"
 done
@@ -198,12 +248,12 @@ done
 log_section "Extracting and merging ProGuard rules"
 
 PROGUARD_OUT="$SCRIPT_DIR/bindings/Datadog.Android.Binding/proguard/datadog-merged.pro"
-INTERNAL_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Internal/bin/Release/net10.0-android"
-CORE_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Core/bin/Release/net10.0-android"
-LOGS_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Logs/bin/Release/net10.0-android"
-TRACE_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Trace/bin/Release/net10.0-android"
-RUM_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Rum/bin/Release/net10.0-android"
-SESSION_REPLAY_BIN="$SCRIPT_DIR/bindings/Datadog.Android.SessionReplay/bin/Release/net10.0-android"
+INTERNAL_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Internal/bin/Release/net11.0-android"
+CORE_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Core/bin/Release/net11.0-android"
+LOGS_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Logs/bin/Release/net11.0-android"
+TRACE_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Trace/bin/Release/net11.0-android"
+RUM_BIN="$SCRIPT_DIR/bindings/Datadog.Android.Rum/bin/Release/net11.0-android"
+SESSION_REPLAY_BIN="$SCRIPT_DIR/bindings/Datadog.Android.SessionReplay/bin/Release/net11.0-android"
 
 log_info "Starting from wrapper consumer-rules.pro..."
 echo "# Auto-generated file - Do not edit" > "$PROGUARD_OUT"
@@ -241,14 +291,21 @@ log_info "ProGuard rules merged → bindings/Datadog.Android.Binding/proguard/da
 # ============================================================================
 log_info "Building Datadog.Android.Binding..."
 
+ANDROID_BINDING_PROJECT="$SCRIPT_DIR/bindings/Datadog.Android.Binding/Datadog.Android.Binding.csproj"
 cd "$SCRIPT_DIR/bindings/Datadog.Android.Binding"
 
 rm -rf bin obj
 for TFM in net9.0-android net10.0-android; do
-    dotnet build -c Release -f "$TFM"
+    run_dotnet_sdk10 build "$ANDROID_BINDING_PROJECT" -c Release -f "$TFM"
 done
-dotnet pack -c Release
-cp bin/Release/*.nupkg "$SCRIPT_DIR/local-packages/"
+run_dotnet_sdk10 pack "$ANDROID_BINDING_PROJECT" -c Release --no-build -o "$SDK10_PACK_DIR"
+
+rm -rf obj
+
+dotnet build "$ANDROID_BINDING_PROJECT" -c Release
+dotnet pack "$ANDROID_BINDING_PROJECT" -c Release --no-build -o "$SDK11_PACK_DIR"
+
+merge_package "Datadog.Android.Binding"
 
 log_info "Datadog.Android.Binding built successfully"
 
@@ -257,23 +314,24 @@ log_info "Datadog.Android.Binding built successfully"
 # ============================================================================
 log_section "Building Meta-package (Datadog.Maui)"
 
+MAUI_PROJECT="$SCRIPT_DIR/bindings/Datadog.Maui/Datadog.Maui.csproj"
 cd "$SCRIPT_DIR/bindings/Datadog.Maui"
 
-# Clean
 log_info "Cleaning meta-package..."
 rm -rf bin obj
 
-# Build
-log_info "Building meta-package..."
-dotnet build -c Release
+log_info "Building & packing meta-package (net9.0-*, net10.0-* via SDK 10)..."
+run_dotnet_sdk10 build "$MAUI_PROJECT" -c Release
+run_dotnet_sdk10 pack "$MAUI_PROJECT" -c Release --no-build -o "$SDK10_PACK_DIR"
 
-# Pack
-log_info "Packing meta-package..."
-dotnet pack -c Release
+rm -rf obj
 
-# Copy to local packages
-log_info "Copying meta-package to local packages..."
-cp bin/Release/*.nupkg "$SCRIPT_DIR/local-packages/"
+log_info "Building & packing meta-package (net11.0-* via SDK 11)..."
+dotnet build "$MAUI_PROJECT" -c Release
+dotnet pack "$MAUI_PROJECT" -c Release --no-build -o "$SDK11_PACK_DIR"
+
+log_info "Merging meta-package into local-packages..."
+merge_package "Datadog.Maui"
 
 log_info "Meta-package built successfully"
 

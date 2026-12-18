@@ -28,10 +28,56 @@ jobs:
           dotnet-version: |
             9.x
             10.x
+            11.x
           global-json-file: global.json
 
-      - name: Install MAUI workloads
-        run: dotnet workload install maui --skip-manifest-update
+      - name: Verify .NET SDK bands
+        run: |
+          dotnet --list-sdks
+          dotnet --list-sdks | grep -qE '^11\.0\.' || { echo "Missing .NET 11 SDK"; exit 1; }
+          dotnet --list-sdks | grep -qE '^10\.0\.[4-9]' || { echo "Missing .NET 10.0.4xx+ SDK"; exit 1; }
+
+      - name: Install MAUI workloads (.NET 11 and .NET 10)
+        run: |
+          dotnet workload install maui --skip-manifest-update
+          SDK10_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SDK10_DIR"' EXIT
+          cat > "$SDK10_DIR/global.json" <<'EOF'
+          {
+            "sdk": {
+              "version": "10.0.400",
+              "rollForward": "latestFeature",
+              "allowPrerelease": false
+            }
+          }
+          EOF
+          (cd "$SDK10_DIR" && dotnet workload install maui --skip-manifest-update)
+
+      - name: Verify JDK 21+ and Android SDK platforms
+        run: |
+          if [ -n "${JAVA_HOME_21_ARM64:-}" ] && [ -d "$JAVA_HOME_21_ARM64" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_21_ARM64" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME_21_ARM64/bin" >> "$GITHUB_PATH"
+            export JAVA_HOME="$JAVA_HOME_21_ARM64"
+            export PATH="$JAVA_HOME/bin:$PATH"
+          elif [ -n "${JAVA_HOME_21_X64:-}" ] && [ -d "$JAVA_HOME_21_X64" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+            export JAVA_HOME="$JAVA_HOME_21_X64"
+            export PATH="$JAVA_HOME/bin:$PATH"
+          fi
+          JAVA_MAJOR=$(java -version 2>&1 | head -n1 | awk -F '"' '{print $2}' | cut -d. -f1)
+          if [ "${JAVA_MAJOR:-0}" -lt 21 ]; then
+            echo "JDK 21+ is required for .NET 11 Android builds (found Java ${JAVA_MAJOR:-unknown})"
+            exit 1
+          fi
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --install \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0"
 
 
       - name: Install datadog-ci

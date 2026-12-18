@@ -14,9 +14,11 @@
   </ItemGroup>
 
   <PropertyGroup>
-    <TargetFrameworks>net9.0-ios;net9.0-android;net10.0-ios;net10.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">net11.0-ios;net11.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="!$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">net9.0-ios;net9.0-android;net10.0-ios;net10.0-android</TargetFrameworks>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
-    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">23.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android' And $(TargetFramework.StartsWith('net11.0'))">24.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android' And !$(TargetFramework.StartsWith('net11.0'))">23.0</SupportedOSPlatformVersion>
     <RootNamespace>Datadog.Maui</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -83,6 +85,9 @@
   <ItemGroup Condition="$(TargetFramework.StartsWith('net10.0'))">
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.0" />
   </ItemGroup>
+  <ItemGroup Condition="$(TargetFramework.StartsWith('net11.0'))">
+    <PackageReference Include="Microsoft.Maui.Controls" Version="11.0.0" />
+  </ItemGroup>
 
   <!-- iOS platform dependencies -->
   <ItemGroup Condition="$(TargetFramework.Contains('-ios'))">
@@ -93,14 +98,26 @@
   <ItemGroup Condition="$(TargetFramework.Contains('-android'))">
     <PackageReference Include="Datadog.Android.Binding" Version="1.1.0" />
     <!-- Runtime dependencies for Android -->
+    <PackageReference Include="Square.OkHttp3" Version="4.12.0" />
+    <PackageReference Include="Xamarin.AndroidX.Work.Runtime" Version="2.8.1" />
+    <PackageReference Include="Square.OkIO" Version="3.6.0" />
+  </ItemGroup>
+  <!-- Android runtime deps aligned with Microsoft.Maui.Controls 9.0/10.0 on net9/net10 -->
+  <ItemGroup Condition="$(TargetFramework.Contains('-android')) And !$(TargetFramework.StartsWith('net11.0'))">
     <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.2.0.1" />
     <PackageReference Include="Xamarin.Kotlin.Reflect" Version="2.2.0.1" />
-    <PackageReference Include="Square.OkHttp3" Version="4.12.0" />
     <PackageReference Include="GoogleGson" Version="2.13.1.1" />
     <PackageReference Include="Xamarin.AndroidX.Annotation" Version="1.9.1.5" />
     <PackageReference Include="Xamarin.AndroidX.Collection" Version="1.5.0.3" />
     <PackageReference Include="Xamarin.AndroidX.Collection.Ktx" Version="1.5.0.3" />
-    <PackageReference Include="Xamarin.AndroidX.Work.Runtime" Version="2.8.1" />
-    <PackageReference Include="Square.OkIO" Version="3.6.0" />
+  </ItemGroup>
+  <!-- Android runtime deps aligned with Microsoft.Maui.Controls 11.0.0 on net11 -->
+  <ItemGroup Condition="$(TargetFramework.Contains('-android')) And $(TargetFramework.StartsWith('net11.0'))">
+    <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.4.0.1" />
+    <PackageReference Include="Xamarin.Kotlin.Reflect" Version="2.4.0.1" />
+    <PackageReference Include="GoogleGson" Version="2.14.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Annotation" Version="1.10.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Collection" Version="1.6.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Collection.Ktx" Version="1.6.0.1" />
   </ItemGroup>
 </Project>

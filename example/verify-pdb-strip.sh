@@ -58,12 +58,69 @@ log_fail() { echo -e "  ${RED}✗${NC} $1"; exit 1; }
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$SCRIPT_DIR"
 
-IOS_TFM="net10.0-ios"
+DOTNET_VERSION="11"
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --net10)
+            DOTNET_VERSION="10"
+            shift
+            ;;
+        --net11)
+            DOTNET_VERSION="11"
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: ./verify-pdb-strip.sh [--net10|--net11]"
+            echo "  --net10    Verify against net10.0-ios (via .NET 10 SDK)"
+            echo "  --net11    Verify against net11.0-ios (default)"
+            exit 0
+            ;;
+        *)
+            log_fail "Unknown option: $1"
+            ;;
+    esac
+done
+
+PROJECT="$SCRIPT_DIR/example.csproj"
+IOS_TFM="net${DOTNET_VERSION}.0-ios"
 IOS_RID="ios-arm64"
 APP_BUNDLE="bin/Debug/${IOS_TFM}/${IOS_RID}/example.app"
 
+SDK10_CTX_DIR=""
+cleanup_temp() {
+    if [ -n "$SDK10_CTX_DIR" ]; then
+        rm -rf "$SDK10_CTX_DIR"
+    fi
+}
+trap cleanup_temp EXIT
+
+run_dotnet_sdk10() {
+    if [ -z "$SDK10_CTX_DIR" ]; then
+        SDK10_CTX_DIR="$(mktemp -d)"
+        cat > "$SDK10_CTX_DIR/global.json" <<'EOF'
+{
+  "sdk": {
+    "version": "10.0.400",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+EOF
+    fi
+    (cd "$SDK10_CTX_DIR" && dotnet "$@")
+}
+
+run_dotnet() {
+    if [ "$DOTNET_VERSION" = "11" ]; then
+        dotnet "$@"
+    else
+        run_dotnet_sdk10 "$@"
+    fi
+}
+
 log_section "Restoring (${IOS_TFM}/${IOS_RID})"
-dotnet restore -p:TargetFramework="$IOS_TFM" -r "$IOS_RID"
+run_dotnet restore "$PROJECT" -r "$IOS_RID"
 
 publish() {
     local upload_flag="$1"
@@ -71,13 +128,12 @@ publish() {
 
     rm -rf "bin/Debug/${IOS_TFM}"
 
-    dotnet publish -c Debug -f "$IOS_TFM" -r "$IOS_RID" --no-restore \
+    run_dotnet publish "$PROJECT" -c Debug -f "$IOS_TFM" -r "$IOS_RID" --no-restore \
         -p:DatadogUploadSymbols="$upload_flag" \
         -p:DatadogKeepPortablePdbs="$keep_flag" \
-        -p:CodesignKey=- \
-        -p:CodesignProvision= \
+        -p:EnableCodeSigning=false \
         -p:BuildIpa=false \
-        -v n -tl:off
+        -v m -tl:off
 
     if [ ! -d "$APP_BUNDLE" ]; then
         log_fail "Expected app bundle not found at $APP_BUNDLE"

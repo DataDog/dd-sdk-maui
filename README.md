@@ -12,8 +12,8 @@
 
 ## Requirements
 
-- .NET 9.0 or .NET 10.0
-- iOS 15.0+ / Android API 23+
+- .NET 9.0, .NET 10.0, or .NET 11.0
+- iOS 15.0+ / Android API 23+ (API 24+ on .NET 11)
 
 ## Setup
 
@@ -573,7 +573,8 @@ Run all test suites (iOS, Android, C#):
 Individual suites:
 
 ```bash
-./check.sh --maui              # C# unit tests (xUnit, .NET 10)
+./check.sh --maui              # C# unit tests (xUnit, .NET 11)
+./check.sh --maui --net10      # C# unit tests against .NET 10
 ./check.sh --maui --net9       # C# unit tests against .NET 9
 ./check.sh --ios               # Swift tests (XCTest)
 ./check.sh --android           # Kotlin tests (JUnit + MockK)
@@ -581,13 +582,15 @@ Individual suites:
 
 ## Example App
 
-Build and run the example app (defaults to .NET 10):
+Build and run the example app (defaults to .NET 11):
 
 ```bash
 cd example
-./build.sh --ios --run          # iOS, .NET 10
-./build.sh --android --run      # Android, .NET 10
-./build.sh --ios --run --net9   # iOS, .NET 9
+./build.sh --ios --run             # iOS, .NET 11
+./build.sh --android --run         # Android, .NET 11
+./build.sh --ios --run --net10     # iOS, .NET 10
+./build.sh --android --run --net10 # Android, .NET 10
+./build.sh --ios --run --net9      # iOS, .NET 9
 ./build.sh --android --run --net9  # Android, .NET 9
 ```
 

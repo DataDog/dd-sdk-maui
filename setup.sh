@@ -27,7 +27,12 @@ fi
 
 # State variables (will be set by detection functions)
 DOTNET_INSTALLED=false
+DOTNET11_INSTALLED=false
+DOTNET10_INSTALLED=false
+DOTNET9_RUNTIME_INSTALLED=false
 MAUI_INSTALLED=false
+MAUI11_INSTALLED=false
+MAUI10_INSTALLED=false
 XCODE_INSTALLED=false
 CLI_TOOLS_INSTALLED=false
 IOS_SIMULATOR_AVAILABLE=false
@@ -35,6 +40,24 @@ JAVA_INSTALLED=false
 ANDROID_SDK_INSTALLED=false
 ANDROID_AVD_AVAILABLE=false
 PYTHON_INSTALLED=false
+
+# Temp directory with a 10.0.400 global.json for inspecting/installing the .NET 10
+# MAUI workload band without mutating the repository global.json.
+SDK10_CTX_DIR="$(mktemp -d)"
+cat > "$SDK10_CTX_DIR/global.json" <<'EOF'
+{
+  "sdk": {
+    "version": "10.0.400",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+EOF
+trap 'rm -rf "$SDK10_CTX_DIR"' EXIT
+
+run_dotnet_sdk10() {
+    (cd "$SDK10_CTX_DIR" && dotnet "$@")
+}
 
 # State variables for verification and flags
 VERIFICATION_PASSED=""  # "" = not run, true = passed, false = failed
@@ -88,12 +111,15 @@ print_summary() {
     # Count missing required dependencies
     local missing=()
 
-    [ "$DOTNET_INSTALLED" = false ] && missing+=("• .NET SDK 10")
-    [ "$MAUI_INSTALLED" = false ] && missing+=("• MAUI workload")
-    [ "$XCODE_INSTALLED" = false ] && missing+=("• Xcode 15.0+")
+    [ "$DOTNET11_INSTALLED" = false ] && missing+=("• .NET SDK 11 (11.0.1xx)")
+    [ "$DOTNET10_INSTALLED" = false ] && missing+=("• .NET SDK 10 (10.0.4xx+)")
+    [ "$DOTNET9_RUNTIME_INSTALLED" = false ] && missing+=("• .NET 9 Runtime (9.0.x)")
+    [ "$MAUI11_INSTALLED" = false ] && missing+=("• MAUI workload (.NET 11)")
+    [ "$MAUI10_INSTALLED" = false ] && missing+=("• MAUI workload (.NET 10)")
+    [ "$XCODE_INSTALLED" = false ] && missing+=("• Xcode 27.2+")
     [ "$CLI_TOOLS_INSTALLED" = false ] && missing+=("• Xcode Command Line Tools")
     [ "$IOS_SIMULATOR_AVAILABLE" = false ] && missing+=("• iOS Simulator")
-    [ "$JAVA_INSTALLED" = false ] && missing+=("• Java JDK 17+")
+    [ "$JAVA_INSTALLED" = false ] && missing+=("• Java JDK 21+")
     [ "$ANDROID_SDK_INSTALLED" = false ] && missing+=("• Android SDK")
     [ "$ANDROID_AVD_AVAILABLE" = false ] && missing+=("• Android Virtual Device (AVD)")
     [ "$PYTHON_INSTALLED" = false ] && missing+=("• Python 3")
@@ -165,34 +191,95 @@ check_macos() {
 }
 
 check_dotnet() {
-    if command -v dotnet &> /dev/null; then
-        DOTNET_VERSION=$(dotnet --version 2>/dev/null)
-        if [[ "${DOTNET_VERSION}" == 10.* ]]; then
-            print_status ".NET SDK 10" "$DOTNET_VERSION" "green"
-            DOTNET_INSTALLED=true
-        else
-            print_status ".NET SDK 10" "Found $DOTNET_VERSION, need 10.x" "red"
-            DOTNET_INSTALLED=false
-        fi
+    DOTNET11_INSTALLED=false
+    DOTNET10_INSTALLED=false
+    DOTNET9_RUNTIME_INSTALLED=false
+    DOTNET_INSTALLED=false
+
+    if ! command -v dotnet &> /dev/null; then
+        print_status ".NET SDK 11" "Not found" "red"
+        print_status ".NET SDK 10 (10.0.4xx+)" "Not found" "red"
+        print_status ".NET 9 Runtime" "Not found" "red"
+        return
+    fi
+
+    local sdks
+    sdks=$(dotnet --list-sdks 2>/dev/null || true)
+    # Match stable SDK versions only to align with global.json ("allowPrerelease": false)
+    local sdk11
+    sdk11=$(echo "$sdks" | awk '$1 ~ /^11\.0\.[0-9]+$/ {print $1}' | tail -n1)
+    if [ -n "$sdk11" ]; then
+        print_status ".NET SDK 11" "$sdk11" "green"
+        DOTNET11_INSTALLED=true
     else
-        print_status ".NET SDK 10" "Not found" "red"
-        DOTNET_INSTALLED=false
+        local prerelease_sdk11
+        prerelease_sdk11=$(echo "$sdks" | awk '$1 ~ /^11\.0\./ {print $1}' | tail -n1)
+        if [ -n "$prerelease_sdk11" ]; then
+            print_status ".NET SDK 11" "Found $prerelease_sdk11, need stable 11.0.1xx" "red"
+        else
+            print_status ".NET SDK 11" "Not found (need stable 11.0.1xx)" "red"
+        fi
+    fi
+
+    # Require stable 10.0.4xx+ so the .NET 10 iOS workload supports Xcode 27.x and global.json
+    local sdk10
+    sdk10=$(echo "$sdks" | awk '$1 ~ /^10\.0\.[4-9][0-9]*$/ {print $1}' | tail -n1)
+    if [ -n "$sdk10" ]; then
+        print_status ".NET SDK 10 (10.0.4xx+)" "$sdk10" "green"
+        DOTNET10_INSTALLED=true
+    else
+        local old_sdk10
+        old_sdk10=$(echo "$sdks" | awk '$1 ~ /^10\.0\./ {print $1}' | tail -n1)
+        if [ -n "$old_sdk10" ]; then
+            print_status ".NET SDK 10 (10.0.4xx+)" "Found $old_sdk10, need stable 10.0.4xx+" "red"
+        else
+            print_status ".NET SDK 10 (10.0.4xx+)" "Not found" "red"
+        fi
+    fi
+
+    local rt9
+    rt9=$(dotnet --list-runtimes 2>/dev/null | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^9\.[0-9]+\.[0-9]+$/ {print $2}' | tail -n1)
+    if [ -n "$rt9" ]; then
+        print_status ".NET 9 Runtime" "$rt9" "green"
+        DOTNET9_RUNTIME_INSTALLED=true
+    else
+        print_status ".NET 9 Runtime" "Not found (needed for --net9 tests)" "red"
+    fi
+
+    if [ "$DOTNET11_INSTALLED" = true ] && [ "$DOTNET10_INSTALLED" = true ] && [ "$DOTNET9_RUNTIME_INSTALLED" = true ]; then
+        DOTNET_INSTALLED=true
     fi
 }
 
 check_maui_workload() {
-    if [ "$DOTNET_INSTALLED" = false ]; then
-        print_status "MAUI workload" ".NET not available" "red"
-        MAUI_INSTALLED=false
-        return
+    MAUI11_INSTALLED=false
+    MAUI10_INSTALLED=false
+    MAUI_INSTALLED=false
+
+    if [ "$DOTNET11_INSTALLED" = true ]; then
+        if dotnet workload list 2>/dev/null | grep -q "maui"; then
+            print_status "MAUI workload (.NET 11)" "Installed" "green"
+            MAUI11_INSTALLED=true
+        else
+            print_status "MAUI workload (.NET 11)" "Not installed" "red"
+        fi
+    else
+        print_status "MAUI workload (.NET 11)" ".NET 11 SDK not available" "red"
     fi
 
-    if dotnet workload list 2>/dev/null | grep -q "maui"; then
-        print_status "MAUI workload" "Installed" "green"
-        MAUI_INSTALLED=true
+    if [ "$DOTNET10_INSTALLED" = true ]; then
+        if run_dotnet_sdk10 workload list 2>/dev/null | grep -q "maui"; then
+            print_status "MAUI workload (.NET 10)" "Installed" "green"
+            MAUI10_INSTALLED=true
+        else
+            print_status "MAUI workload (.NET 10)" "Not installed" "red"
+        fi
     else
-        print_status "MAUI workload" "Not installed" "red"
-        MAUI_INSTALLED=false
+        print_status "MAUI workload (.NET 10)" ".NET 10.0.4xx SDK not available" "red"
+    fi
+
+    if [ "$MAUI11_INSTALLED" = true ] && [ "$MAUI10_INSTALLED" = true ]; then
+        MAUI_INSTALLED=true
     fi
 }
 
@@ -200,12 +287,14 @@ check_xcode() {
     if [ -d "/Applications/Xcode.app" ]; then
         XCODE_VERSION=$(xcodebuild -version 2>/dev/null | head -n1 | awk '{print $2}')
         XCODE_MAJOR=$(echo "$XCODE_VERSION" | cut -d. -f1)
+        XCODE_MINOR=$(echo "$XCODE_VERSION" | cut -d. -f2)
+        XCODE_MINOR=${XCODE_MINOR:-0}
 
-        if [ "$XCODE_MAJOR" -ge 15 ]; then
+        if [ "$XCODE_MAJOR" -gt 27 ] || { [ "$XCODE_MAJOR" -eq 27 ] && [ "$XCODE_MINOR" -ge 2 ]; }; then
             print_status "Xcode" "$XCODE_VERSION" "green"
             XCODE_INSTALLED=true
         else
-            print_status "Xcode" "$XCODE_VERSION (need 15.0+)" "yellow"
+            print_status "Xcode" "$XCODE_VERSION (need 27.2+)" "yellow"
             XCODE_INSTALLED=false
         fi
 
@@ -247,26 +336,80 @@ check_java() {
         JAVA_VERSION=$(java -version 2>&1 | head -n1 | awk -F '"' '{print $2}')
         JAVA_MAJOR=$(echo "$JAVA_VERSION" | cut -d. -f1)
 
-        if [ "$JAVA_MAJOR" -ge 17 ]; then
+        if [ "$JAVA_MAJOR" -ge 21 ]; then
             print_status "Java JDK" "$JAVA_VERSION" "green"
             JAVA_INSTALLED=true
         else
-            print_status "Java JDK" "$JAVA_VERSION (need 17+)" "yellow"
+            print_status "Java JDK" "$JAVA_VERSION (need 21+)" "yellow"
             JAVA_INSTALLED=false
         fi
     else
-        print_status "Java JDK 17+" "Not found" "red"
+        print_status "Java JDK 21+" "Not found" "red"
         JAVA_INSTALLED=false
     fi
 }
 
+missing_android_sdk_packages() {
+    local android_home="$1"
+    local missing=()
+
+    [ -f "$android_home/platform-tools/adb" ] || missing+=("platform-tools")
+    [ -d "$android_home/platforms/android-35" ] || missing+=("platforms;android-35")
+    [ -d "$android_home/platforms/android-36" ] || missing+=("platforms;android-36")
+    [ -d "$android_home/platforms/android-37.0" ] || missing+=("platforms;android-37.0")
+    [ -d "$android_home/build-tools/37.0.0" ] || missing+=("build-tools;37.0.0")
+
+    if [ ${#missing[@]} -gt 0 ]; then
+        printf '%s\n' "${missing[@]}"
+    fi
+}
+
+resolve_android_cmdline_tool() {
+    local android_home="$1"
+    local tool="$2"
+    if [ -x "$android_home/cmdline-tools/latest/bin/$tool" ]; then
+        echo "$android_home/cmdline-tools/latest/bin/$tool"
+        return 0
+    fi
+    local candidate
+    for candidate in "$android_home"/cmdline-tools/*/bin/"$tool"; do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    if command -v "$tool" &> /dev/null; then
+        command -v "$tool"
+        return 0
+    fi
+    return 1
+}
+
+resolve_android_cmdline_bin() {
+    local android_home="$1"
+    if [ -d "$android_home/cmdline-tools/latest/bin" ]; then
+        echo "$android_home/cmdline-tools/latest/bin"
+        return 0
+    fi
+    local candidate
+    for candidate in "$android_home"/cmdline-tools/*/bin; do
+        if [ -d "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    echo "$android_home/cmdline-tools/latest/bin"
+}
+
 check_android_sdk() {
-    if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME" ]; then
-        if [ -f "$ANDROID_HOME/platform-tools/adb" ]; then
+    if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ]; then
+        local missing
+        missing=$(missing_android_sdk_packages "$ANDROID_HOME" | paste -sd ', ' -)
+        if [ -z "$missing" ]; then
             print_status "Android SDK" "$ANDROID_HOME" "green"
             ANDROID_SDK_INSTALLED=true
         else
-            print_status "Android SDK" "Incomplete (missing tools)" "yellow"
+            print_status "Android SDK" "Incomplete (missing: $missing)" "yellow"
             ANDROID_SDK_INSTALLED=false
         fi
     else
@@ -302,49 +445,177 @@ check_python() {
     fi
 }
 
+resolve_dotnet_root() {
+    if [ -n "${DOTNET_ROOT:-}" ] && [ -x "$DOTNET_ROOT/dotnet" ]; then
+        echo "$DOTNET_ROOT"
+        return 0
+    fi
+
+    local dotnet_bin=""
+    dotnet_bin=$(type -P dotnet 2>/dev/null || true)
+    if [ -n "$dotnet_bin" ]; then
+        local depth=0
+        local link_target
+        while [ -L "$dotnet_bin" ] && [ "$depth" -lt 40 ]; do
+            link_target=$(readlink "$dotnet_bin") || break
+            case "$link_target" in
+                /*) dotnet_bin="$link_target" ;;
+                *)  dotnet_bin="$(dirname "$dotnet_bin")/$link_target" ;;
+            esac
+            depth=$((depth + 1))
+        done
+        (cd "$(dirname "$dotnet_bin")" 2>/dev/null && pwd -P) || dirname "$dotnet_bin"
+        return 0
+    fi
+
+    echo "/usr/local/share/dotnet"
+}
+
+dotnet_root_needs_sudo() {
+    local dotnet_root="$1"
+    if [ -d "$dotnet_root" ]; then
+        [ ! -w "$dotnet_root" ]
+        return $?
+    fi
+    local parent
+    parent=$(dirname "$dotnet_root")
+    [ ! -w "$parent" ]
+}
+
+run_as_dotnet_owner() {
+    local dotnet_root="$1"
+    shift
+    if dotnet_root_needs_sudo "$dotnet_root"; then
+        sudo env "DOTNET_ROOT=$dotnet_root" "PATH=$dotnet_root:$PATH" "$@"
+    else
+        "$@"
+    fi
+}
+
+detect_dotnet_arch() {
+    local dotnet_bin="$1"
+    [ -x "$dotnet_bin" ] || return 0
+
+    local arch=""
+    arch=$("$dotnet_bin" --info 2>/dev/null | awk -F: '/^[[:space:]]*Architecture:[[:space:]]*/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print tolower($2); exit }')
+    case "$arch" in
+        arm64|x64|x86|arm)
+            echo "$arch"
+            return 0
+            ;;
+    esac
+
+    if command -v file &> /dev/null; then
+        local file_desc
+        file_desc=$(file -b "$dotnet_bin" 2>/dev/null || true)
+        case "$file_desc" in
+            *arm64*|*aarch64*) echo "arm64"; return 0 ;;
+            *x86_64*)          echo "x64"; return 0 ;;
+        esac
+    fi
+}
+
 # Installation functions
 install_dotnet_sdk() {
     # Idempotency: check if already installed
     if [ "$DOTNET_INSTALLED" = true ]; then
-        echo ".NET SDK 10 is already installed, skipping."
+        echo ".NET SDK 11, .NET SDK 10 (10.0.4xx+), and .NET 9 Runtime are already installed, skipping."
         return 0
     fi
 
-    echo ""
-    echo "Installing .NET 10 SDK..."
+    local dotnet_root
+    dotnet_root=$(resolve_dotnet_root)
+
+    # Check channel presence directly against the target root so all required versions
+    # end up discoverable in one active DOTNET_ROOT (avoiding mixed-root splits).
+    local need_sdk11=true
+    local need_sdk10=true
+    local need_rt9=true
+    local dotnet_arch=""
+    if [ -x "$dotnet_root/dotnet" ]; then
+        dotnet_arch=$(detect_dotnet_arch "$dotnet_root/dotnet")
+        local root_sdks root_rts
+        root_sdks=$("$dotnet_root/dotnet" --list-sdks 2>/dev/null || true)
+        root_rts=$("$dotnet_root/dotnet" --list-runtimes 2>/dev/null || true)
+        if [ -n "$(echo "$root_sdks" | awk '$1 ~ /^11\.0\.[0-9]+$/ {print $1}' | tail -n1)" ]; then
+            need_sdk11=false
+        fi
+        if [ -n "$(echo "$root_sdks" | awk '$1 ~ /^10\.0\.[4-9][0-9]*$/ {print $1}' | tail -n1)" ]; then
+            need_sdk10=false
+        fi
+        if [ -n "$(echo "$root_rts" | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^9\.[0-9]+\.[0-9]+$/ {print $2}' | tail -n1)" ]; then
+            need_rt9=false
+        fi
+    fi
+
+    local install_args=(--install-dir "$dotnet_root")
+    if [ -n "$dotnet_arch" ]; then
+        install_args+=(--architecture "$dotnet_arch")
+    fi
 
     # Use the official dotnet-install script which resolves the correct download URL automatically
     local install_script="/tmp/dotnet-install.sh"
 
-    echo "Downloading .NET install script..."
-    if ! curl -fSL --retry 3 "https://dot.net/v1/dotnet-install.sh" -o "$install_script"; then
-        echo "✗ Failed to download install script"
-        echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet/10.0"
+    if [ "$need_sdk11" = true ] || [ "$need_sdk10" = true ] || [ "$need_rt9" = true ]; then
+        echo ""
+        echo "Downloading .NET install script (target root: $dotnet_root)..."
+        if ! curl -fSL --retry 3 "https://dot.net/v1/dotnet-install.sh" -o "$install_script"; then
+            echo "✗ Failed to download install script"
+            echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet"
+            return 1
+        fi
+        chmod +x "$install_script"
+    fi
+
+    local failed=false
+
+    if [ "$need_sdk11" = true ]; then
+        echo "Installing .NET 11 SDK into $dotnet_root (this may take a few minutes)..."
+        if run_as_dotnet_owner "$dotnet_root" "$install_script" --channel 11.0 "${install_args[@]}"; then
+            echo "✓ .NET 11 SDK installed successfully"
+        else
+            echo "✗ Failed to install .NET 11 SDK"
+            failed=true
+        fi
+    fi
+
+    if [ "$need_sdk10" = true ]; then
+        echo "Installing .NET 10 SDK (10.0.4xx+, for net9.0-* / net10.0-* mobile builds) into $dotnet_root..."
+        if run_as_dotnet_owner "$dotnet_root" "$install_script" --channel 10.0 "${install_args[@]}"; then
+            echo "✓ .NET 10 SDK installed successfully"
+        else
+            echo "✗ Failed to install .NET 10 SDK"
+            failed=true
+        fi
+    fi
+
+    if [ "$need_rt9" = true ]; then
+        echo "Installing .NET 9 Runtime (for ./check.sh --maui --net9) into $dotnet_root..."
+        if run_as_dotnet_owner "$dotnet_root" "$install_script" --channel 9.0 --runtime dotnet "${install_args[@]}"; then
+            echo "✓ .NET 9 Runtime installed successfully"
+        else
+            echo "✗ Failed to install .NET 9 Runtime"
+            failed=true
+        fi
+    fi
+
+    rm -f "$install_script"
+    export DOTNET_ROOT="$dotnet_root"
+    if [[ "$PATH" != "$dotnet_root:"* ]] && [ "$PATH" != "$dotnet_root" ]; then
+        export PATH="$dotnet_root:$PATH"
+    fi
+
+    if [ "$failed" = true ]; then
+        echo "Please install missing .NET versions manually from: https://dotnet.microsoft.com/download/dotnet"
         return 1
     fi
-    chmod +x "$install_script"
-
-    echo "Installing .NET SDK 10 (this may take a few minutes)..."
-    if sudo "$install_script" --channel 10.0 --install-dir /usr/local/share/dotnet; then
-        rm -f "$install_script"
-        echo "✓ .NET SDK 10 installed successfully"
-
-        # Update PATH for current session
-        export PATH="/usr/local/share/dotnet:$PATH"
-
-        return 0
-    else
-        rm -f "$install_script"
-        echo "✗ Installation failed"
-        echo "Please download manually from: https://dotnet.microsoft.com/download/dotnet/10.0"
-        return 1
-    fi
+    return 0
 }
 
 install_maui_workload() {
     # Idempotency: check if already installed
     if [ "$MAUI_INSTALLED" = true ]; then
-        echo "MAUI workload is already installed, skipping."
+        echo "MAUI workloads (.NET 11 and .NET 10) are already installed, skipping."
         return 0
     fi
 
@@ -354,19 +625,48 @@ install_maui_workload() {
         return 1
     fi
 
-    echo ""
-    echo "Installing MAUI workload..."
-    echo "(This may take several minutes to download and install)"
+    local dotnet_root
+    dotnet_root=$(resolve_dotnet_root)
+    local dotnet_bin="$dotnet_root/dotnet"
+    if [ ! -x "$dotnet_bin" ]; then
+        dotnet_bin=$(type -P dotnet)
+    fi
 
-    # MAUI workload install 
-    if sudo dotnet workload install maui; then
-        echo "✓ MAUI workload installed successfully"
-        return 0
-    else
-        echo "✗ Failed to install MAUI workload"
-        echo "Try running manually: sudo dotnet workload install maui"
+    local failed=false
+
+    if [ "$MAUI11_INSTALLED" = false ]; then
+        echo ""
+        echo "Installing MAUI workload for .NET 11..."
+        echo "(This may take several minutes to download and install)"
+        if run_as_dotnet_owner "$dotnet_root" "$dotnet_bin" workload install maui; then
+            echo "✓ .NET 11 MAUI workload installed successfully"
+        else
+            echo "✗ Failed to install .NET 11 MAUI workload"
+            if dotnet_root_needs_sudo "$dotnet_root"; then
+                echo "Try running manually: sudo env DOTNET_ROOT=\"$dotnet_root\" PATH=\"$dotnet_root:\$PATH\" \"$dotnet_bin\" workload install maui"
+            else
+                echo "Try running manually: \"$dotnet_bin\" workload install maui"
+            fi
+            failed=true
+        fi
+    fi
+
+    if [ "$MAUI10_INSTALLED" = false ]; then
+        echo ""
+        echo "Installing MAUI workload for .NET 10 (10.0.4xx band)..."
+        echo "(This may take several minutes to download and install)"
+        if (cd "$SDK10_CTX_DIR" && run_as_dotnet_owner "$dotnet_root" "$dotnet_bin" workload install maui); then
+            echo "✓ .NET 10 MAUI workload installed successfully"
+        else
+            echo "✗ Failed to install .NET 10 MAUI workload"
+            failed=true
+        fi
+    fi
+
+    if [ "$failed" = true ]; then
         return 1
     fi
+    return 0
 }
 
 install_dotnet_components() {
@@ -417,7 +717,7 @@ guide_xcode_installation() {
     echo ""
     print_header "Xcode Installation Required"
 
-    echo "Xcode is not installed or is outdated (need 15.0+)"
+    echo "Xcode is not installed or is outdated (need 27.2+)"
     echo ""
     echo "Please install Xcode from one of these sources:"
     echo "  1. Mac App Store: https://apps.apple.com/app/xcode/id497799835"
@@ -610,12 +910,12 @@ install_ios_components() {
 install_java_jdk() {
     # Idempotency: check if already installed
     if [ "$JAVA_INSTALLED" = true ]; then
-        echo "Java JDK 17+ is already installed, skipping."
+        echo "Java JDK 21+ is already installed, skipping."
         return 0
     fi
 
     echo ""
-    echo "Installing Java JDK 17..."
+    echo "Installing Java JDK 21..."
 
     # Check if Homebrew is installed
     if ! command -v brew &> /dev/null; then
@@ -638,24 +938,32 @@ install_java_jdk() {
         fi
     fi
 
-    # Install Java JDK 17
-    echo "Installing Java JDK 17 via Homebrew..."
-    if brew install openjdk@17; then
+    # Install Java JDK 21
+    echo "Installing Java JDK 21 via Homebrew..."
+    if brew install openjdk@21; then
         # Create symlink for system Java wrappers
         echo "Creating system Java symlink..."
-        sudo ln -sfn "$(brew --prefix)/opt/openjdk@17/libexec/openjdk.jdk" /Library/Java/JavaVirtualMachines/openjdk-17.jdk
+        sudo ln -sfn "$(brew --prefix)/opt/openjdk@21/libexec/openjdk.jdk" /Library/Java/JavaVirtualMachines/openjdk-21.jdk
 
-        echo "✓ Java JDK 17 installed successfully"
+        echo "✓ Java JDK 21 installed successfully"
         return 0
     else
-        echo "✗ Failed to install Java JDK 17"
-        echo "Try manually: brew install openjdk@17"
+        echo "✗ Failed to install Java JDK 21"
+        echo "Try manually: brew install openjdk@21"
         return 1
     fi
 }
 
 configure_android_env() {
     local android_home="$1"
+    local cmdline_bin
+    cmdline_bin=$(resolve_android_cmdline_bin "$android_home")
+
+    # Set for current session even if shell profile already defines ANDROID_HOME
+    export ANDROID_HOME="$android_home"
+    export PATH="$PATH:$ANDROID_HOME/platform-tools"
+    export PATH="$PATH:$ANDROID_HOME/emulator"
+    export PATH="$PATH:$cmdline_bin"
 
     # Detect shell profile based on user's login shell (not the script interpreter)
     local shell_rc
@@ -675,6 +983,11 @@ configure_android_env() {
 
     echo "Configuring Android environment variables in $shell_rc"
 
+    local cmdline_rc_path="$cmdline_bin"
+    if [[ "$cmdline_bin" == "$android_home/"* ]]; then
+        cmdline_rc_path="\$ANDROID_HOME/${cmdline_bin#"$android_home/"}"
+    fi
+
     # Add to shell profile
     cat >> "$shell_rc" << EOF
 
@@ -682,77 +995,97 @@ configure_android_env() {
 export ANDROID_HOME="$android_home"
 export PATH="\$PATH:\$ANDROID_HOME/platform-tools"
 export PATH="\$PATH:\$ANDROID_HOME/emulator"
-export PATH="\$PATH:\$ANDROID_HOME/cmdline-tools/latest/bin"
+export PATH="\$PATH:$cmdline_rc_path"
 EOF
 
     echo "✓ Environment variables added to $shell_rc"
     echo "Note: Restart your terminal or run: source $shell_rc"
 
-    # Set for current session
-    export ANDROID_HOME="$android_home"
-    export PATH="$PATH:$ANDROID_HOME/platform-tools"
-    export PATH="$PATH:$ANDROID_HOME/emulator"
-    export PATH="$PATH:$ANDROID_HOME/cmdline-tools/latest/bin"
-
     return 0
 }
 
 install_android_sdk() {
-    # Idempotency: check if already installed
-    if [ "$ANDROID_SDK_INSTALLED" = true ]; then
-        echo "Android SDK is already installed, skipping."
+    # Target existing ANDROID_HOME when set so missing packages upgrade it in place
+    local android_home="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+
+    local packages_to_install=()
+    local pkg
+    while IFS= read -r pkg; do
+        [ -n "$pkg" ] && packages_to_install+=("$pkg")
+    done < <(missing_android_sdk_packages "$android_home")
+
+    # Idempotency: when every required package is already present, never invoke sdkmanager --install
+    if [ ${#packages_to_install[@]} -eq 0 ]; then
+        if [ "$ANDROID_SDK_INSTALLED" = true ]; then
+            echo "Android SDK is already installed with all required packages, skipping."
+        else
+            echo "Android SDK at $android_home already has all required packages; configuring environment..."
+            configure_android_env "$android_home"
+        fi
         return 0
     fi
 
-    echo ""
-    echo "Installing Android SDK..."
-    echo "(This will download ~1-2 GB of data and may take 10-15 minutes)"
-
-    # Set installation directory
-    local android_home="$HOME/Library/Android/sdk"
-    mkdir -p "$android_home"
-
-    # Download command-line tools
-    echo "Downloading Android command-line tools..."
-    local sdk_tools_url="https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip"
-    local temp_zip="/tmp/android-cmdline-tools.zip"
-
-    if ! curl -fSL "$sdk_tools_url" -o "$temp_zip"; then
-        echo "✗ Download failed"
-        echo "Please download manually from: https://developer.android.com/studio#command-tools"
-        return 1
+    local is_fresh_install=false
+    if [ ! -f "$android_home/platform-tools/adb" ]; then
+        is_fresh_install=true
     fi
 
-    # Extract to correct location
-    echo "Extracting command-line tools..."
-    mkdir -p "$android_home/cmdline-tools"
-    # Remove existing latest dir to avoid mv conflicts, then extract with overwrite
-    rm -rf "$android_home/cmdline-tools/latest"
-    unzip -qo "$temp_zip" -d "$android_home/cmdline-tools"
-    mv "$android_home/cmdline-tools/cmdline-tools" "$android_home/cmdline-tools/latest"
-    rm -f "$temp_zip"
+    echo ""
+    if [ "$is_fresh_install" = true ]; then
+        echo "Installing Android SDK..."
+        echo "(This will download ~1-2 GB of data and may take 10-15 minutes)"
+    else
+        echo "Installing missing Android SDK packages into $android_home..."
+        echo "Missing packages: ${packages_to_install[*]}"
+    fi
+
+    mkdir -p "$android_home"
+
+    local sdkmanager=""
+    sdkmanager=$(resolve_android_cmdline_tool "$android_home" "sdkmanager" || true)
+
+    if [ -z "$sdkmanager" ]; then
+        # Download command-line tools when sdkmanager is not already present
+        echo "Downloading Android command-line tools..."
+        local sdk_tools_url="https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip"
+        local temp_zip="/tmp/android-cmdline-tools.zip"
+
+        if ! curl -fSL "$sdk_tools_url" -o "$temp_zip"; then
+            echo "✗ Download failed"
+            echo "Please download manually from: https://developer.android.com/studio#command-tools"
+            return 1
+        fi
+
+        # Extract to correct location
+        echo "Extracting command-line tools..."
+        mkdir -p "$android_home/cmdline-tools"
+        # Remove existing latest dir to avoid mv conflicts, then extract with overwrite
+        rm -rf "$android_home/cmdline-tools/latest"
+        unzip -qo "$temp_zip" -d "$android_home/cmdline-tools"
+        mv "$android_home/cmdline-tools/cmdline-tools" "$android_home/cmdline-tools/latest"
+        rm -f "$temp_zip"
+
+        sdkmanager="$android_home/cmdline-tools/latest/bin/sdkmanager"
+    fi
 
     # Configure environment for installation
     export ANDROID_HOME="$android_home"
-    export PATH="$PATH:$ANDROID_HOME/cmdline-tools/latest/bin"
+    export PATH="$PATH:$(dirname "$sdkmanager")"
+
+    if [ "$is_fresh_install" = true ]; then
+        packages_to_install+=("emulator" "system-images;android-36;google_apis;arm64-v8a")
+    fi
 
     # Install essential SDK packages
-    echo "Installing Android SDK packages..."
+    echo "Installing Android SDK packages: ${packages_to_install[*]}"
     echo "(This may take several minutes)"
 
-    local sdkmanager="$android_home/cmdline-tools/latest/bin/sdkmanager"
+    # Accept licenses without prompting
+    yes | "$sdkmanager" --sdk_root="$android_home" --licenses > /dev/null 2>&1 || true
 
-    # Install packages without prompting
-    yes | "$sdkmanager" --licenses > /dev/null 2>&1 || true
+    if "$sdkmanager" --sdk_root="$android_home" --install "${packages_to_install[@]}"; then
 
-    if "$sdkmanager" --install \
-        "platform-tools" \
-        "platforms;android-34" \
-        "build-tools;34.0.0" \
-        "emulator" \
-        "system-images;android-34;google_apis;arm64-v8a"; then
-
-        echo "✓ Android SDK installed at $android_home"
+        echo "✓ Android SDK packages installed at $android_home"
 
         # Configure environment variables
         configure_android_env "$android_home"
@@ -771,9 +1104,15 @@ accept_android_licenses() {
         return 1
     fi
 
+    local sdkmanager=""
+    sdkmanager=$(resolve_android_cmdline_tool "$ANDROID_HOME" "sdkmanager" || true)
+    if [ -z "$sdkmanager" ]; then
+        echo "✗ Could not find sdkmanager under $ANDROID_HOME/cmdline-tools or PATH"
+        return 1
+    fi
+
     # Check if licenses already accepted (idempotency)
-    local sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-    if "$sdkmanager" --licenses 2>&1 | grep -q "All SDK package licenses accepted"; then
+    if "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses 2>&1 | grep -q "All SDK package licenses accepted"; then
         echo "Android SDK licenses already accepted, skipping."
         return 0
     fi
@@ -781,12 +1120,12 @@ accept_android_licenses() {
     echo ""
     echo "Accepting Android SDK licenses..."
 
-    if yes | "$sdkmanager" --licenses > /dev/null 2>&1; then
+    if yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1; then
         echo "✓ Android SDK licenses accepted"
         return 0
     else
         echo "✗ Failed to accept licenses"
-        echo "Try manually: \$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses"
+        echo "Try manually: $sdkmanager --sdk_root=\"$ANDROID_HOME\" --licenses"
         return 1
     fi
 }
@@ -809,16 +1148,23 @@ create_android_avd() {
     echo ""
     echo "Creating Android Virtual Device..."
 
-    local avd_name="Pixel_7_API_34"
-    local system_image="system-images;android-34;google_apis;arm64-v8a"
-    local sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-    local avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+    local avd_name="Pixel_7_API_36"
+    local system_image="system-images;android-36;google_apis;arm64-v8a"
+    local sdkmanager=""
+    local avdmanager=""
+    sdkmanager=$(resolve_android_cmdline_tool "$ANDROID_HOME" "sdkmanager" || true)
+    avdmanager=$(resolve_android_cmdline_tool "$ANDROID_HOME" "avdmanager" || true)
+
+    if [ -z "$sdkmanager" ] || [ -z "$avdmanager" ]; then
+        echo "✗ Could not find Android cmdline-tools (sdkmanager/avdmanager) under $ANDROID_HOME/cmdline-tools or PATH"
+        return 1
+    fi
 
     # Ensure system image is installed
     echo "Ensuring system image is installed..."
-    if ! "$sdkmanager" "$system_image" 2>&1; then
+    if ! "$sdkmanager" --sdk_root="$ANDROID_HOME" "$system_image" 2>&1; then
         echo "✗ Failed to install system image: $system_image"
-        echo "Try manually: $sdkmanager \"$system_image\""
+        echo "Try manually: $sdkmanager --sdk_root=\"$ANDROID_HOME\" \"$system_image\""
         return 1
     fi
 
@@ -942,7 +1288,7 @@ run_verification_test() {
     cd "$temp_dir"
 
     # Create test project
-    if ! dotnet new maui -n VerificationTest &> /dev/null; then
+    if ! dotnet new maui -n VerificationTest -f net11.0 &> /dev/null; then
         echo "✗ Failed to create MAUI project"
         echo "  This indicates an issue with .NET or MAUI workload installation"
         cd "$original_dir"
@@ -954,8 +1300,8 @@ run_verification_test() {
     cd VerificationTest
 
     # Test iOS build
-    echo "Testing iOS build..."
-    if dotnet build -f net10.0-ios &> /dev/null; then
+    echo "Testing iOS build (net11.0-ios)..."
+    if dotnet build -f net11.0-ios &> /dev/null; then
         echo "✓ iOS build successful"
         IOS_BUILD_PASSED=true
     else
@@ -965,8 +1311,8 @@ run_verification_test() {
     fi
 
     # Test Android build
-    echo "Testing Android build..."
-    if dotnet build -f net10.0-android &> /dev/null; then
+    echo "Testing Android build (net11.0-android)..."
+    if dotnet build -f net11.0-android &> /dev/null; then
         echo "✓ Android build successful"
         ANDROID_BUILD_PASSED=true
     else
@@ -1000,12 +1346,15 @@ generate_setup_report() {
 
     # Required dependencies
     echo "Required Dependencies:"
-    [ "$DOTNET_INSTALLED" = true ] && echo "  ✓ .NET SDK 10" || echo "  ✗ .NET SDK 10"
-    [ "$MAUI_INSTALLED" = true ] && echo "  ✓ MAUI workload" || echo "  ✗ MAUI workload"
-    [ "$XCODE_INSTALLED" = true ] && echo "  ✓ Xcode" || echo "  ✗ Xcode"
+    [ "$DOTNET11_INSTALLED" = true ] && echo "  ✓ .NET SDK 11" || echo "  ✗ .NET SDK 11"
+    [ "$DOTNET10_INSTALLED" = true ] && echo "  ✓ .NET SDK 10 (10.0.4xx+)" || echo "  ✗ .NET SDK 10 (10.0.4xx+)"
+    [ "$DOTNET9_RUNTIME_INSTALLED" = true ] && echo "  ✓ .NET 9 Runtime" || echo "  ✗ .NET 9 Runtime"
+    [ "$MAUI11_INSTALLED" = true ] && echo "  ✓ MAUI workload (.NET 11)" || echo "  ✗ MAUI workload (.NET 11)"
+    [ "$MAUI10_INSTALLED" = true ] && echo "  ✓ MAUI workload (.NET 10)" || echo "  ✗ MAUI workload (.NET 10)"
+    [ "$XCODE_INSTALLED" = true ] && echo "  ✓ Xcode 27.2+" || echo "  ✗ Xcode 27.2+"
     [ "$CLI_TOOLS_INSTALLED" = true ] && echo "  ✓ Command Line Tools" || echo "  ✗ Command Line Tools"
     [ "$IOS_SIMULATOR_AVAILABLE" = true ] && echo "  ✓ iOS Simulator" || echo "  ✗ iOS Simulator"
-    [ "$JAVA_INSTALLED" = true ] && echo "  ✓ Java JDK 17+" || echo "  ✗ Java JDK 17+"
+    [ "$JAVA_INSTALLED" = true ] && echo "  ✓ Java JDK 21+" || echo "  ✗ Java JDK 21+"
     [ "$ANDROID_SDK_INSTALLED" = true ] && echo "  ✓ Android SDK" || echo "  ✗ Android SDK"
     [ "$ANDROID_AVD_AVAILABLE" = true ] && echo "  ✓ Android AVD" || echo "  ✗ Android AVD"
     [ "$PYTHON_INSTALLED" = true ] && echo "  ✓ Python 3" || echo "  ✗ Python 3"
@@ -1123,14 +1472,14 @@ Examples:
   ./setup.sh --verify-only      # Only run verification
 
 Required Dependencies:
-  • .NET 10 SDK
-  • MAUI workload
-  • Xcode 15.0+ with Command Line Tools
+  • .NET 11 SDK (11.0.1xx), .NET 10 SDK (10.0.4xx+), and .NET 9 Runtime
+  • MAUI workloads for both .NET 11 and .NET 10
+  • Xcode 27.2+ with Command Line Tools
   • iOS Simulator
-  • Java JDK 17+
-  • Android SDK
+  • Java JDK 21+
+  • Android SDK (platforms;android-35, android-36, android-37.0, build-tools;37.0.0)
   • Android Virtual Device (AVD)
-  • Python 3 (for Android dependency resolution scripts)
+  • Python 3 (for NuGet merging and Android dependency resolution scripts)
 
 For more information, see CONTRIBUTING.md
 EOF

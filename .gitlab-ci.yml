@@ -39,7 +39,7 @@ verify:lint:
   needs: [build:sdk]
   timeout: 5m
   script:
-    - dotnet format --verify-no-changes
+    - ./build.sh --check-format
 
 # ============================================================================
 # TESTS: Run unit tests for each platform independently
@@ -84,11 +84,41 @@ build:example-android:
     - cd example
     - ./build.sh --android
 
+build:example-ios-net10:
+  stage: test
+  needs: [build:sdk]
+  timeout: 15m
+  script:
+    - |
+      for xcode_app in /Applications/Xcode_27.3*.app /Applications/Xcode-27.3*.app; do
+        if [ -d "$xcode_app/Contents/Developer" ]; then
+          export DEVELOPER_DIR="$xcode_app/Contents/Developer"
+          break
+        fi
+      done
+    - cd example
+    - ./build.sh --ios --net10
+
+build:example-android-net10:
+  stage: test
+  needs: [build:sdk]
+  timeout: 15m
+  script:
+    - cd example
+    - ./build.sh --android --net10
+
 build:example-ios-net9:
   stage: test
   needs: [build:sdk]
   timeout: 15m
   script:
+    - |
+      for xcode_app in /Applications/Xcode_26.5*.app /Applications/Xcode-26.5*.app; do
+        if [ -d "$xcode_app/Contents/Developer" ]; then
+          export DEVELOPER_DIR="$xcode_app/Contents/Developer"
+          break
+        fi
+      done
     - cd example
     - ./build.sh --ios --net9
 
@@ -109,8 +139,15 @@ build:example-android-net9:
     - ./build.sh --android --net9
 
 # ============================================================================
-# .NET 9 TESTS: Run C# unit tests against .NET 9
+# .NET 10 & .NET 9 TESTS: Run C# unit tests against prior supported TFMs
 # ============================================================================
+test:maui-net10:
+  stage: test
+  needs: [build:sdk]
+  timeout: 15m
+  script:
+    - ./check.sh --maui --net10
+
 test:maui-net9:
   stage: test
   needs: [build:sdk]

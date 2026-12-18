@@ -30,14 +30,16 @@ export DATADOG_API_KEY=your-api-key
 ### iOS
 
 ```bash
-dotnet publish -c Release -f net10.0-ios -r ios-arm64 \
+# Replace net11.0-ios with net10.0-ios or net9.0-ios if targeting an earlier .NET version
+dotnet publish -c Release -f net11.0-ios -r ios-arm64 \
   -p:DatadogUploadSymbols=true
 ```
 
 ### Android
 
 ```bash
-dotnet publish -c Release -f net10.0-android \
+# Replace net11.0-android with net10.0-android or net9.0-android if targeting an earlier .NET version
+dotnet publish -c Release -f net11.0-android \
   -p:DatadogUploadSymbols=true
 ```
 
@@ -69,7 +71,7 @@ All configuration is done via MSBuild properties. These can be set in your `.csp
 ### Setting properties on the command line
 
 ```bash
-dotnet publish -c Release -f net10.0-ios -r ios-arm64 \
+dotnet publish -c Release -f net11.0-ios -r ios-arm64 \
   -p:DatadogUploadSymbols=true \
   -p:DatadogServiceName=my-app \
   -p:DatadogSite=datadoghq.eu
@@ -139,7 +141,7 @@ By default, .NET MAUI Android Release builds do not run R8, so no `mapping.txt` 
 </PropertyGroup>
 ```
 
-The mapping file will be generated at `bin/Release/net10.0-android/mapping.txt`.
+The mapping file will be generated at `bin/Release/net11.0-android/mapping.txt` (or `net10.0-android` / `net9.0-android`).
 
 ## Android: build ID
 
@@ -148,7 +150,7 @@ When R8 produces a mapping file, or native symbols are on (see [below](#android-
 The build ID is only shipped when the mapping upload with that same ID will run:
 
 - it's a `dotnet publish` (not a `dotnet build` or an IDE deploy) of a build that embeds its assemblies in the package, as Release builds do, with `DatadogUploadSymbols=true` and an API key set;
-- the app uses the Mono runtime, the default (with CoreCLR or NativeAOT, no build ID ships);
+- the app uses the Mono runtime (the Release default on .NET 9 and .NET 10). On .NET 11, Android runs on CoreCLR by default, so `datadog.buildId` is skipped and the R8 mapping file is uploaded by service name and version instead;
 - R8 produces a mapping file (see above), or native symbols are on;
 - the installed `datadog-ci` has the `jvm-mappings upload` command (and `ndk-symbols upload` for native symbols): datadog-ci 5.30.0 or later. Upgrade `datadog-ci` if it's older; with an older one, the build says so, ships no build ID, and uploads the mapping file by service and version as before.
 
@@ -175,7 +177,7 @@ In Release, the app's C# code is compiled ahead of time to native libraries (`li
 
 Set both properties in the project file, a `Directory.Build.props` or on the command line: a `Directory.Build.targets` is read too late for the build to keep the symbols, and the build warns. Native crashes are only reported with native crash reporting on (`NativeCrashReportEnabled = true` in the SDK configuration, see the [README](README.md)). Apps installed from Google Play need one more setting: see [Apps installed from Google Play](#apps-installed-from-google-play-aab) below.
 
-The app keeps its size (to within a few KB: the trimmed assemblies keep a small debug entry) and its startup time: the libraries it ships are stripped as usual, and only the copies uploaded to Datadog keep their symbols. Each `dotnet publish` uploads about 20 MB per ABI. It works on .NET 9 and 10 with the Mono runtime (the default) and Android's AOT compilation (the Release default), and needs datadog-ci 5.30.0 or later, for its `ndk-symbols upload` command. Otherwise the build warns and uploads everything else as without the opt-in.
+The app keeps its size (to within a few KB: the trimmed assemblies keep a small debug entry) and its startup time: the libraries it ships are stripped as usual, and only the copies uploaded to Datadog keep their symbols. Each `dotnet publish` uploads about 20 MB per ABI. It works on .NET 9 and .NET 10 with the Mono runtime and Android's AOT compilation (the Release default on .NET 9 and .NET 10), and needs datadog-ci 5.30.0 or later for its `ndk-symbols upload` command. On .NET 11, CoreCLR replaces Mono AOT (`libaot-*.dll.so` libraries are not generated), so `DatadogUploadAndroidNativeSymbols` does not apply and is skipped automatically. Otherwise the build warns and uploads everything else as without the opt-in.
 
 **Coverage:** with Android's default profiled AOT, only the app's own assembly is fully compiled to native code; other assemblies are only partly compiled, and their remaining code runs as JIT code, which can't be symbolicated. `<AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>` compiles everything, at the cost of a bigger app.
 
@@ -255,17 +257,17 @@ The targets file defines these MSBuild targets, which run after `dotnet publish`
 By default, `dotnet publish` uses the .NET terminal logger which hides informational messages. To see the Datadog upload output, add `-v n -tl:off`:
 
 ```bash
-dotnet publish -c Release -f net10.0-ios -r ios-arm64 \
+dotnet publish -c Release -f net11.0-ios -r ios-arm64 \
   -p:DatadogUploadSymbols=true -v n -tl:off
 ```
 
 ## Symbol file locations
 
-After a Release publish, symbol files are located at:
+After a Release publish, symbol files are located at (replace `net11.0` with `net10.0` or `net9.0` for earlier targets):
 
 ### iOS
 ```
-bin/Release/net10.0-ios/ios-arm64/
+bin/Release/net11.0-ios/ios-arm64/
   example.app.dSYM/          <-- dSYM bundle (uploaded to Datadog)
   example.app/                <-- signed app bundle
   example.pdb                 <-- portable PDB (uploaded to Datadog)
@@ -275,15 +277,15 @@ bin/Release/net10.0-ios/ios-arm64/
 
 ### Android
 ```
-bin/Release/net10.0-android/
+bin/Release/net11.0-android/
   mapping.txt                 <-- R8 mapping (uploaded to Datadog, requires AndroidLinkTool=r8)
   example.pdb                  <-- portable PDB (uploaded to Datadog)
   publish/
     com.datadog.maui.test.apk <-- distributable package
     com.datadog.maui.test-Signed.aab <-- app bundle for Google Play (Release builds make both)
-    datadog.buildId           <-- copy of the build ID the package ships, when it ships one
+    datadog.buildId           <-- copy of the build ID the package ships (.NET 9 / .NET 10 Mono only)
 obj/Release/net10.0-android/
-  dd_ndk_upload/<abi>/libaot-*.dll.so  <-- compiled C# libraries with symbols (uploaded with DatadogUploadAndroidNativeSymbols=true)
+  dd_ndk_upload/<abi>/libaot-*.dll.so  <-- compiled C# libraries with symbols (.NET 9 / .NET 10 Mono only, with DatadogUploadAndroidNativeSymbols=true)
 ```
 
 Both Portable PDB uploads are correlated against `obj/<Configuration>/<TargetFramework>/dd_debug_ids.json`, a debug ID manifest generated at build time (see `Datadog.Maui.DebugId.targets`).
@@ -312,7 +314,7 @@ The mapping upload ran without a build, for example with `dotnet msbuild -t:Data
 Upgrade `datadog-ci` to 5.30.0 or later (`npm install -g @datadog/datadog-ci`). Everything else is uploaded as without `DatadogUploadAndroidNativeSymbols`.
 
 **"no Android native symbols uploaded: the app doesn't use the Mono runtime"** / **"…isn't AOT-compiled"**
-`DatadogUploadAndroidNativeSymbols` only applies to C# code compiled ahead of time by Mono: the Release default on .NET 9 and 10. With CoreCLR or the interpreter, there are no such libraries to upload.
+`DatadogUploadAndroidNativeSymbols` only applies to C# code compiled ahead of time by Mono: the Release default on .NET 9 and .NET 10. On .NET 11 (which uses CoreCLR by default) or with the interpreter, there are no `libaot-*.dll.so` libraries to upload.
 
 **"llvm-strip was not found at …"**
 With `DatadogUploadAndroidNativeSymbols=true`, the SDK slims the app's compiled C# libraries with the `llvm-strip` that comes with the .NET Android workload; without it, the build fails rather than ship them twice as big. Repair the workload (`dotnet workload repair`), or turn the setting off.
