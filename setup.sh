@@ -454,11 +454,17 @@ resolve_dotnet_root() {
     local dotnet_bin=""
     dotnet_bin=$(type -P dotnet 2>/dev/null || true)
     if [ -n "$dotnet_bin" ]; then
-        if command -v python3 &> /dev/null; then
-            python3 -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$dotnet_bin"
-        else
-            dirname "$dotnet_bin"
-        fi
+        local depth=0
+        local link_target
+        while [ -L "$dotnet_bin" ] && [ "$depth" -lt 40 ]; do
+            link_target=$(readlink "$dotnet_bin") || break
+            case "$link_target" in
+                /*) dotnet_bin="$link_target" ;;
+                *)  dotnet_bin="$(dirname "$dotnet_bin")/$link_target" ;;
+            esac
+            depth=$((depth + 1))
+        done
+        (cd "$(dirname "$dotnet_bin")" 2>/dev/null && pwd -P) || dirname "$dotnet_bin"
         return 0
     fi
 
@@ -474,6 +480,39 @@ dotnet_root_needs_sudo() {
     local parent
     parent=$(dirname "$dotnet_root")
     [ ! -w "$parent" ]
+}
+
+run_as_dotnet_owner() {
+    local dotnet_root="$1"
+    shift
+    if dotnet_root_needs_sudo "$dotnet_root"; then
+        sudo env "DOTNET_ROOT=$dotnet_root" "PATH=$dotnet_root:$PATH" "$@"
+    else
+        "$@"
+    fi
+}
+
+detect_dotnet_arch() {
+    local dotnet_bin="$1"
+    [ -x "$dotnet_bin" ] || return 0
+
+    local arch=""
+    arch=$("$dotnet_bin" --info 2>/dev/null | awk -F: '/^[[:space:]]*Architecture:[[:space:]]*/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print tolower($2); exit }')
+    case "$arch" in
+        arm64|x64|x86|arm)
+            echo "$arch"
+            return 0
+            ;;
+    esac
+
+    if command -v file &> /dev/null; then
+        local file_desc
+        file_desc=$(file -b "$dotnet_bin" 2>/dev/null || true)
+        case "$file_desc" in
+            *arm64*|*aarch64*) echo "arm64"; return 0 ;;
+            *x86_64*)          echo "x64"; return 0 ;;
+        esac
+    fi
 }
 
 # Installation functions
@@ -492,7 +531,9 @@ install_dotnet_sdk() {
     local need_sdk11=true
     local need_sdk10=true
     local need_rt9=true
+    local dotnet_arch=""
     if [ -x "$dotnet_root/dotnet" ]; then
+        dotnet_arch=$(detect_dotnet_arch "$dotnet_root/dotnet")
         local root_sdks root_rts
         root_sdks=$("$dotnet_root/dotnet" --list-sdks 2>/dev/null || true)
         root_rts=$("$dotnet_root/dotnet" --list-runtimes 2>/dev/null || true)
@@ -507,9 +548,9 @@ install_dotnet_sdk() {
         fi
     fi
 
-    local run_as=()
-    if dotnet_root_needs_sudo "$dotnet_root"; then
-        run_as=(sudo)
+    local install_args=(--install-dir "$dotnet_root")
+    if [ -n "$dotnet_arch" ]; then
+        install_args+=(--architecture "$dotnet_arch")
     fi
 
     # Use the official dotnet-install script which resolves the correct download URL automatically
@@ -530,7 +571,7 @@ install_dotnet_sdk() {
 
     if [ "$need_sdk11" = true ]; then
         echo "Installing .NET 11 SDK into $dotnet_root (this may take a few minutes)..."
-        if ${run_as[@]+""${run_as[@]}""} "$install_script" --channel 11.0 --install-dir "$dotnet_root"; then
+        if run_as_dotnet_owner "$dotnet_root" "$install_script" --channel 11.0 "${install_args[@]}"; then
             echo "✓ .NET 11 SDK installed successfully"
         else
             echo "✗ Failed to install .NET 11 SDK"
@@ -540,7 +581,7 @@ install_dotnet_sdk() {
 
     if [ "$need_sdk10" = true ]; then
         echo "Installing .NET 10 SDK (10.0.4xx+, for net9.0-* / net10.0-* mobile builds) into $dotnet_root..."
-        if ${run_as[@]+""${run_as[@]}""} "$install_script" --channel 10.0 --install-dir "$dotnet_root"; then
+        if run_as_dotnet_owner "$dotnet_root" "$install_script" --channel 10.0 "${install_args[@]}"; then
             echo "✓ .NET 10 SDK installed successfully"
         else
             echo "✗ Failed to install .NET 10 SDK"
@@ -550,7 +591,7 @@ install_dotnet_sdk() {
 
     if [ "$need_rt9" = true ]; then
         echo "Installing .NET 9 Runtime (for ./check.sh --maui --net9) into $dotnet_root..."
-        if ${run_as[@]+""${run_as[@]}""} "$install_script" --channel 9.0 --runtime dotnet --install-dir "$dotnet_root"; then
+        if run_as_dotnet_owner "$dotnet_root" "$install_script" --channel 9.0 --runtime dotnet "${install_args[@]}"; then
             echo "✓ .NET 9 Runtime installed successfully"
         else
             echo "✗ Failed to install .NET 9 Runtime"
@@ -591,22 +632,21 @@ install_maui_workload() {
         dotnet_bin=$(type -P dotnet)
     fi
 
-    local run_as=()
-    if dotnet_root_needs_sudo "$dotnet_root"; then
-        run_as=(sudo env "DOTNET_ROOT=$dotnet_root" "PATH=$dotnet_root:$PATH")
-    fi
-
     local failed=false
 
     if [ "$MAUI11_INSTALLED" = false ]; then
         echo ""
         echo "Installing MAUI workload for .NET 11..."
         echo "(This may take several minutes to download and install)"
-        if ${run_as[@]+""${run_as[@]}""} "$dotnet_bin" workload install maui; then
+        if run_as_dotnet_owner "$dotnet_root" "$dotnet_bin" workload install maui; then
             echo "✓ .NET 11 MAUI workload installed successfully"
         else
             echo "✗ Failed to install .NET 11 MAUI workload"
-            echo "Try running manually: ${run_as[*]:-} $dotnet_bin workload install maui"
+            if dotnet_root_needs_sudo "$dotnet_root"; then
+                echo "Try running manually: sudo env DOTNET_ROOT=\"$dotnet_root\" PATH=\"$dotnet_root:\$PATH\" \"$dotnet_bin\" workload install maui"
+            else
+                echo "Try running manually: \"$dotnet_bin\" workload install maui"
+            fi
             failed=true
         fi
     fi
@@ -615,7 +655,7 @@ install_maui_workload() {
         echo ""
         echo "Installing MAUI workload for .NET 10 (10.0.4xx band)..."
         echo "(This may take several minutes to download and install)"
-        if (cd "$SDK10_CTX_DIR" && ${run_as[@]+""${run_as[@]}""} "$dotnet_bin" workload install maui); then
+        if (cd "$SDK10_CTX_DIR" && run_as_dotnet_owner "$dotnet_root" "$dotnet_bin" workload install maui); then
             echo "✓ .NET 10 MAUI workload installed successfully"
         else
             echo "✗ Failed to install .NET 10 MAUI workload"
